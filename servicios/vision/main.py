@@ -1,0 +1,105 @@
+import secrets
+from contextlib import asynccontextmanager
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field, model_validator
+
+from configuracion import Configuracion
+from motor_inspeccion import MotorInspeccion
+
+
+@asynccontextmanager
+async def ciclo_vida(app: FastAPI):
+    configuracion = Configuracion.desde_entorno()
+    app.state.configuracion = configuracion
+    app.state.motor = MotorInspeccion(configuracion)
+    yield
+    app.state.motor.detener()
+
+
+app = FastAPI(title="CargoProof · Visión local", lifespan=ciclo_vida, docs_url=None, redoc_url=None, openapi_url=None)
+portador = HTTPBearer(auto_error=False)
+
+
+def autorizar(credencial: Annotated[HTTPAuthorizationCredentials | None, Depends(portador)]):
+    if credencial is None or not secrets.compare_digest(
+        credencial.credentials.encode(), app.state.configuracion.secreto.encode()
+    ):
+        raise HTTPException(401, "Servicio no autorizado.")
+
+
+class IniciarCamara(BaseModel):
+    pedidoId: UUID
+    operadorId: str = Field(min_length=1, max_length=100)
+    organizacionId: UUID
+    roi: list[float] = Field(default_factory=lambda: [0., 0., 1., 1.], min_length=4, max_length=4)
+
+    @model_validator(mode="after")
+    def validar(self):
+        x1, y1, x2, y2 = self.roi
+        if not all(0 <= valor <= 1 for valor in self.roi) or x2 <= x1 or y2 <= y1:
+            raise ValueError("La región debe ser [izquierda,arriba,derecha,abajo] normalizada y no vacía.")
+        return self
+
+
+def verificar_organizacion(organizacion: Annotated[UUID, Header(alias="X-Organizacion-Id")]):
+    try:
+        app.state.motor.verificar_organizacion(str(organizacion))
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return str(organizacion)
+
+
+privado = [Depends(autorizar), Depends(verificar_organizacion)]
+
+
+@app.get("/salud")
+def salud():
+    return {"servicio": "CargoProof visión", "estado": "activo"}
+
+
+@app.get("/estado", dependencies=privado)
+def estado(organizacion: Annotated[str, Depends(verificar_organizacion)]):
+    try:
+        return app.state.motor.estado(organizacion)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.post("/camara/iniciar", dependencies=privado)
+def iniciar(entrada: IniciarCamara, organizacion: Annotated[str, Depends(verificar_organizacion)]):
+    if str(entrada.organizacionId) != organizacion:
+        raise HTTPException(403, "Organización del comando no coincide.")
+    try:
+        return app.state.motor.iniciar(entrada.roi, {"pedidoId": str(entrada.pedidoId),
+            "operadorId": entrada.operadorId, "organizacionId": organizacion})
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.post("/camara/detener", dependencies=privado)
+def detener(organizacion: Annotated[str, Depends(verificar_organizacion)]):
+    try:
+        app.state.motor.detener(organizacion)
+        return {"estado": "detenida"}
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.get("/camara/fotograma", dependencies=privado)
+def fotograma(organizacion: Annotated[str, Depends(verificar_organizacion)]):
+    try:
+        return Response(app.state.motor.fotograma(organizacion), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.get("/observacion", dependencies=privado)
+def observacion(organizacion: Annotated[str, Depends(verificar_organizacion)]):
+    try:
+        return app.state.motor.observacion(organizacion)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error

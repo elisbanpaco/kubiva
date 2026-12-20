@@ -1,0 +1,13 @@
+[project]
+name = "cargoproof-vision"
+version = "0.1.0"
+description = "Captura e inspeccion local de CargoProof AI"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi==0.168.3",
+    "numpy==2.5.5",
+    "onnxruntime==1.32.0",
+    "opencv-python==5.1.0.95",
+    "pydantic==2.14.4",
+    "uvicorn==0.58.0",
+]

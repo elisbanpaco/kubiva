@@ -1,0 +1,15 @@
+{
+  "version": "REEMPLAZAR-CON-VERSION-REAL",
+  "archivo": "modelo.onnx",
+  "sha256": "REEMPLAZAR-CON-SHA256-REAL",
+  "arquitectura": "yolox",
+  "entrada": 416,
+  "salida_decodificada": false,
+  "clases": ["REEMPLAZAR-CON-CLASES-ENTRENADAS-EN-SU-ORDEN"],
+  "licencia_codigo": "VERIFICAR",
+  "licencia_pesos": "VERIFICAR",
+  "procedencia_pesos": "URL-O-REGISTRO-DEL-ENTRENAMIENTO-AUTORIZADO",
+  "dataset": "VERSION-Y-PROCEDENCIA-DEL-DATASET",
+  "umbral": 0.5,
+  "nms": 0.45
+}
