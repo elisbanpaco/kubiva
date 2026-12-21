@@ -45,6 +45,7 @@ builder.Services.AddAntiforgery(opciones =>
         ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
 });
 builder.Services.AddAuthorization();
+builder.Services.AddHostedService<LimpiezaRostros>();
 builder.Services.AddHttpClient("vision", cliente =>
 {
     cliente.BaseAddress = new Uri(builder.Configuration["Vision:Url"] ?? "http://127.0.0.1:8001/");
@@ -88,9 +89,37 @@ app.UseAuthorization();
 app.UseRateLimiter();
 app.Use(async (contexto, siguiente) =>
 {
+    var ruta = contexto.Request.Path;
+    if (contexto.User.Identity?.IsAuthenticated == true
+        && contexto.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+        && (ruta.StartsWithSegments("/api/pedidos") || ruta.StartsWithSegments("/api/logistica") || ruta.StartsWithSegments("/api/vision")))
+    {
+        try
+        {
+            var protector = contexto.RequestServices.GetRequiredService<IDataProtectionProvider>().CreateProtector("rostro.sesion.v1");
+            var prueba = System.Text.Json.JsonSerializer.Deserialize<PruebaFacial>(protector.Unprotect(contexto.Request.Headers["X-Verificacion-Facial"].ToString()));
+            if (prueba is null || prueba.ExpiraUtc <= DateTimeOffset.UtcNow || prueba.Sesion != SesionFacial.Huella(contexto.Request)
+                || prueba.UsuarioId != contexto.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value)
+                throw new System.Security.Cryptography.CryptographicException();
+            var datos = contexto.RequestServices.GetRequiredService<ContextoBaseDatos>();
+            if (!await datos.Rostros.AnyAsync(r => r.Id == prueba.UsuarioId && r.ConsentimientoUtc == prueba.EnroladoUtc
+                && r.ExpiraUtc > DateTimeOffset.UtcNow, contexto.RequestAborted))
+                throw new System.Security.Cryptography.CryptographicException();
+        }
+        catch (Exception e) when (e is System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException or ArgumentException)
+        {
+            await Results.Problem("Verifique su rostro para utilizar la sesión móvil.", statusCode: 403).ExecuteAsync(contexto);
+            return;
+        }
+    }
+    await siguiente();
+});
+app.Use(async (contexto, siguiente) =>
+{
     if (!HttpMethods.IsGet(contexto.Request.Method) && !HttpMethods.IsHead(contexto.Request.Method)
         && !HttpMethods.IsOptions(contexto.Request.Method)
-        && !contexto.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        && !contexto.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+        && !(contexto.Request.Path == "/api/autenticacion/login" && contexto.Request.Query["useCookies"] == "false"))
     {
         var origen = contexto.Request.Headers.Origin.ToString();
         if (!string.IsNullOrEmpty(origen) && !string.Equals(origen,

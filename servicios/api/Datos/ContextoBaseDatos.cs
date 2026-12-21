@@ -4,6 +4,7 @@ using CargoProof.Api.Modulos.Productos;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
+using CargoProof.Api.Modulos.Logistica;
 
 namespace CargoProof.Api.Datos;
 
@@ -34,6 +35,9 @@ public sealed class ContextoBaseDatos(DbContextOptions<ContextoBaseDatos> opcion
     public DbSet<Pedido> Pedidos => Set<Pedido>();
     public DbSet<DetallePedido> DetallesPedido => Set<DetallePedido>();
     public DbSet<RegistroAuditoria> Auditoria => Set<RegistroAuditoria>();
+    public DbSet<Operacion> Operaciones => Set<Operacion>();
+    public DbSet<Posicion> Posiciones => Set<Posicion>();
+    public DbSet<RegistroFacial> Rostros => Set<RegistroFacial>();
 
     public void Auditar(string accion, Guid entidadId) => Auditoria.Add(new RegistroAuditoria
     {
@@ -45,6 +49,27 @@ public sealed class ContextoBaseDatos(DbContextOptions<ContextoBaseDatos> opcion
     {
         base.OnModelCreating(modelo);
         modelo.HasPostgresExtension("postgis");
+        modelo.Entity<RegistroFacial>(e =>
+        {
+            e.HasQueryFilter(x => x.OrganizacionId == OrganizacionActual);
+            e.HasOne<Usuario>().WithOne().HasForeignKey<RegistroFacial>(x => x.Id).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelo.Entity<Operacion>(e =>
+        {
+            e.HasQueryFilter(x => x.OrganizacionId == OrganizacionActual);
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasIndex(x => x.ObservacionId).IsUnique();
+            e.HasIndex(x => x.CruceId).IsUnique();
+            e.HasOne<Pedido>().WithOne().HasForeignKey<Operacion>(x => new { x.OrganizacionId, x.Id })
+                .HasPrincipalKey<Pedido>(x => new { x.OrganizacionId, x.Id }).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelo.Entity<Posicion>(e =>
+        {
+            e.HasQueryFilter(x => x.OrganizacionId == OrganizacionActual);
+            e.HasIndex(x => new { x.OrganizacionId, x.PedidoId, x.InstanteUtc });
+            e.HasOne<Pedido>().WithMany().HasForeignKey(x => new { x.OrganizacionId, x.PedidoId })
+                .HasPrincipalKey(x => new { x.OrganizacionId, x.Id }).OnDelete(DeleteBehavior.Restrict);
+        });
         modelo.Entity<Organizacion>().Property(x => x.Nombre).HasMaxLength(160);
         modelo.Entity<Usuario>().HasOne<Organizacion>().WithMany().HasForeignKey(x => x.OrganizacionId)
             .OnDelete(DeleteBehavior.Restrict);

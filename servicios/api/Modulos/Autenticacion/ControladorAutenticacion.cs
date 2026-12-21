@@ -29,7 +29,8 @@ public sealed class ControladorAutenticacion(ContextoBaseDatos datos, UserManage
         var usuario = await usuarios.GetUserAsync(User);
         return usuario is null ? Unauthorized() : Ok(new { usuario.Id, usuario.Nombre, usuario.Email,
             usuario.OrganizacionId, roles = await usuarios.GetRolesAsync(usuario),
-            verificacionFacial = "pendiente_de_implementacion" });
+            verificacionFacial = await datos.Rostros.AnyAsync(r => r.Id == usuario.Id && r.ExpiraUtc > DateTimeOffset.UtcNow)
+                ? "enrolado" : "requiere_enrolamiento" });
     }
 
     [Authorize, HttpPost("autenticacion/salir")]

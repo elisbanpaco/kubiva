@@ -6,10 +6,14 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
+using CargoProof.Api.Modulos.Logistica;
 
 namespace CargoProof.Api.Modulos.Inspecciones;
 
-public sealed record IniciarEstacion(Guid PedidoId, [Required, MinLength(4), MaxLength(4)] double[] Roi);
+public sealed record IniciarEstacion(Guid PedidoId, [Required, MinLength(4), MaxLength(4)] double[] Roi,
+    string Modo = "inspeccion", string ClaseCarga = "", double Linea = .5);
+public sealed record ConfirmarEstacion(Guid PedidoId, bool ContenidoVisible);
 
 [ApiController, Authorize(Roles = "administrador,operario"), Route("api/vision")]
 public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactory clientes, IConfiguration configuracion) : ControllerBase
@@ -31,11 +35,16 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
             return BadRequest("Región normalizada no válida.");
         var pedido = await datos.Pedidos.SingleOrDefaultAsync(x => x.Id == entrada.PedidoId, ct);
         if (pedido is null) return NotFound();
-        if (pedido.Estado != EstadoPedido.EnPreparacion) return Conflict("Inicie primero la preparación del pedido.");
+        if (entrada.Modo is not ("inspeccion" or "carga") || !double.IsFinite(entrada.Linea) || entrada.Linea is < .1 or > .9)
+            return BadRequest("Modo o línea no válidos.");
+        if (entrada.Modo == "inspeccion" && pedido.Estado != EstadoPedido.EnPreparacion
+            || entrada.Modo == "carga" && pedido.Estado != EstadoPedido.Medido)
+            return Conflict("La inspección requiere preparación; la carga requiere un pedido medido.");
         if (pedido.OperadorId != datos.UsuarioActual) return Conflict("La cuenta debe ser el responsable seleccionado del pedido.");
         var resultado = await Solicitar(HttpMethod.Post, "camara/iniciar", new
         {
-            entrada.PedidoId, operadorId = datos.UsuarioActual, organizacionId = datos.OrganizacionActual, entrada.Roi
+            entrada.PedidoId, operadorId = datos.UsuarioActual, organizacionId = datos.OrganizacionActual,
+            entrada.Roi, entrada.Modo, entrada.ClaseCarga, entrada.Linea
         }, ct);
         if (resultado is ContentResult { StatusCode: >= 200 and < 300 })
         {
@@ -43,6 +52,64 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
             await datos.SaveChangesAsync(ct);
         }
         return resultado;
+    }
+
+    [HttpPost("confirmar")]
+    public async Task<IActionResult> Confirmar(ConfirmarEstacion entrada, CancellationToken ct)
+    {
+        var pedido = await datos.Pedidos.Include(x => x.Lineas).ThenInclude(x => x.Producto)
+            .SingleOrDefaultAsync(x => x.Id == entrada.PedidoId, ct);
+        if (pedido is null) return NotFound();
+        if (pedido.OperadorId != datos.UsuarioActual) return Forbid();
+        if (pedido.Estado is not (EstadoPedido.EnPreparacion or EstadoPedido.Medido)) return Conflict("Estado no válido para confirmar la estación.");
+        var respuesta = await Solicitar(HttpMethod.Get, "evidencia", null, ct);
+        if (respuesta is not ContentResult { StatusCode: 200 } contenido) return respuesta;
+        using var documento = JsonDocument.Parse(contenido.Content!);
+        var raiz = documento.RootElement;
+        var obs = raiz.GetProperty("observacion");
+        if (obs.GetProperty("pedidoId").GetGuid() != pedido.Id
+            || obs.GetProperty("organizacionId").GetGuid() != datos.OrganizacionActual
+            || obs.GetProperty("operadorId").GetString() != datos.UsuarioActual) return Conflict("La estación pertenece a otro contexto.");
+        var fecha = obs.GetProperty("instanteUtc").GetDateTimeOffset();
+        if ((DateTimeOffset.UtcNow - fecha).TotalSeconds is < -2 or > 3
+            || obs.GetProperty("esDemo").GetBoolean() || pedido.EsDemo) return Conflict("Se requiere evidencia real y reciente.");
+        var op = await datos.Operaciones.SingleOrDefaultAsync(x => x.Id == pedido.Id, ct);
+        var carga = pedido.Estado == EstadoPedido.Medido;
+        if (obs.GetProperty("modo").GetString() != (carga ? "carga" : "inspeccion")) return Conflict("Modo de estación incorrecto.");
+        if (carga)
+        {
+            if (op is null || obs.GetProperty("bloqueado").GetBoolean()
+                || obs.GetProperty("neto").GetInt32() != 1 || obs.GetProperty("ambiguo").GetBoolean()
+                || !obs.GetProperty("cantidades").TryGetProperty(obs.GetProperty("claseCarga").GetString()!, out var cantidad)
+                || cantidad.GetInt32() != 1)
+                return Conflict("Muestre una sola caja, crúcela de izquierda a derecha y manténgala visible.");
+            op.CruceId = obs.GetProperty("cruces").EnumerateArray().Last().GetProperty("id").GetGuid();
+            op.CargadoUtc = DateTimeOffset.UtcNow;
+            pedido.Estado = EstadoPedido.PreparadoParaDespacho;
+        }
+        else
+        {
+            if (!entrada.ContenidoVisible) return BadRequest("Confirme que todos los productos están separados y visibles.");
+            if (!obs.GetProperty("estable").GetBoolean() || obs.GetProperty("ambiguo").GetBoolean())
+                return Conflict("Espere una escena estable y sin ambigüedad.");
+            if (pedido.Lineas.Any(x => string.IsNullOrWhiteSpace(x.Producto.ClaseReconocible))
+                || pedido.Lineas.GroupBy(x => x.Producto.ClaseReconocible).Any(g => g.Count() > 1))
+                return Conflict("Cada producto debe tener una clase distinta reconocible por el modelo.");
+            var esperado = pedido.Lineas.ToDictionary(x => x.Producto.ClaseReconocible!, x => x.CantidadEsperada);
+            var observado = obs.GetProperty("cantidades").EnumerateObject().ToDictionary(x => x.Name, x => x.Value.GetInt32());
+            var coincide = esperado.Count == observado.Count && esperado.All(x => observado.GetValueOrDefault(x.Key) == x.Value);
+            op ??= new Operacion { Id = pedido.Id, OrganizacionId = datos.OrganizacionActual };
+            if (datos.Entry(op).State == EntityState.Detached) datos.Operaciones.Add(op);
+            op.ObservacionId = obs.GetProperty("id").GetGuid(); op.InspeccionUtc = fecha;
+            op.ResultadoInspeccion = obs.GetRawText();
+            op.Foto = Convert.FromBase64String(raiz.GetProperty("fotoBase64").GetString()!);
+            if (coincide) pedido.Estado = EstadoPedido.Verificado;
+        }
+        pedido.Version = Guid.NewGuid(); op!.Version = Guid.NewGuid();
+        datos.Auditar(carga ? "paquete.cargado" : "inspeccion.registrada", pedido.Id);
+        await datos.SaveChangesAsync(ct);
+        return Ok(new { pedido.Id, pedido.Estado, mensaje = carga ? "Carga registrada." :
+            pedido.Estado == EstadoPedido.Verificado ? "Pedido verificado con evidencia." : "Discrepancia guardada; corrija el contenido y repita." });
     }
 
     [HttpPost("detener")]
@@ -69,7 +136,7 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
         try
         {
             using var respuesta = await clientes.CreateClient("vision").SendAsync(solicitud, HttpCompletionOption.ResponseHeadersRead, ct);
-            await respuesta.Content.LoadIntoBufferAsync(1_100_000, ct);
+            await respuesta.Content.LoadIntoBufferAsync(1_600_000, ct);
             Response.Headers.CacheControl = "no-store";
             if (respuesta.IsSuccessStatusCode && respuesta.Content.Headers.ContentType?.MediaType == "image/jpeg")
                 return File(await respuesta.Content.ReadAsByteArrayAsync(ct), "image/jpeg");

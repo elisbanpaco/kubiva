@@ -70,6 +70,29 @@ namespace CargoProof.Api.Datos.Migraciones
                     b.ToTable("Auditoria");
                 });
 
+            modelBuilder.Entity("CargoProof.Api.Modulos.Autenticacion.RegistroFacial", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("ConsentimientoUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DescriptorProtegido")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("ExpiraUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OrganizacionId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Rostros");
+                });
+
             modelBuilder.Entity("CargoProof.Api.Modulos.Autenticacion.Usuario", b =>
                 {
                     b.Property<string>("Id")
@@ -142,6 +165,105 @@ namespace CargoProof.Api.Datos.Migraciones
                     b.HasIndex("OrganizacionId");
 
                     b.ToTable("AspNetUsers", (string)null);
+                });
+
+            modelBuilder.Entity("CargoProof.Api.Modulos.Logistica.Operacion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<double?>("AltoM")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("AnchoM")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTimeOffset?>("CargadoUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CruceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DespachadoUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("FinalizadoUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("Foto")
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("Incidencia")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("InspeccionUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double?>("LargoM")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("MetodoMedicion")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ObservacionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OrganizacionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RepartidorId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ResultadoInspeccion")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CruceId")
+                        .IsUnique();
+
+                    b.HasIndex("ObservacionId")
+                        .IsUnique();
+
+                    b.HasIndex("OrganizacionId", "Id")
+                        .IsUnique();
+
+                    b.ToTable("Operaciones");
+                });
+
+            modelBuilder.Entity("CargoProof.Api.Modulos.Logistica.Posicion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("InstanteUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double>("Latitud")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Longitud")
+                        .HasColumnType("double precision");
+
+                    b.Property<Guid>("OrganizacionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PedidoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("PrecisionM")
+                        .HasColumnType("double precision");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizacionId", "PedidoId", "InstanteUtc");
+
+                    b.ToTable("Posiciones");
                 });
 
             modelBuilder.Entity("CargoProof.Api.Modulos.Pedidos.DetallePedido", b =>
@@ -411,11 +533,40 @@ namespace CargoProof.Api.Datos.Migraciones
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("CargoProof.Api.Modulos.Autenticacion.RegistroFacial", b =>
+                {
+                    b.HasOne("CargoProof.Api.Modulos.Autenticacion.Usuario", null)
+                        .WithOne()
+                        .HasForeignKey("CargoProof.Api.Modulos.Autenticacion.RegistroFacial", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CargoProof.Api.Modulos.Autenticacion.Usuario", b =>
                 {
                     b.HasOne("CargoProof.Api.Datos.Organizacion", null)
                         .WithMany()
                         .HasForeignKey("OrganizacionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CargoProof.Api.Modulos.Logistica.Operacion", b =>
+                {
+                    b.HasOne("CargoProof.Api.Modulos.Pedidos.Pedido", null)
+                        .WithOne()
+                        .HasForeignKey("CargoProof.Api.Modulos.Logistica.Operacion", "OrganizacionId", "Id")
+                        .HasPrincipalKey("CargoProof.Api.Modulos.Pedidos.Pedido", "OrganizacionId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CargoProof.Api.Modulos.Logistica.Posicion", b =>
+                {
+                    b.HasOne("CargoProof.Api.Modulos.Pedidos.Pedido", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizacionId", "PedidoId")
+                        .HasPrincipalKey("OrganizacionId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
