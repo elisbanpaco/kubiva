@@ -65,8 +65,21 @@ class DetectorObjetos:
             escalas.extend([paso] * (lado * lado))
         self.rejilla = np.concatenate(rejillas)
         self.escalas = np.asarray(escalas, dtype=np.float32)[:, None]
+        self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+
+    def _compensar_iluminacion(self, imagen: np.ndarray) -> np.ndarray:
+        """Mejora contraste local con CLAHE solo en escenas oscuras o con poca dinámica lumínica."""
+        gris = cv2.cvtColor(imagen, cv2.COLOR_BGR2GRAY)
+        media, desv = float(gris.mean()), float(gris.std())
+        if 85.0 <= media <= 205.0 and desv >= 38.0:
+            return imagen
+        lab = cv2.cvtColor(imagen, cv2.COLOR_BGR2LAB)
+        l, a, b = cv2.split(lab)
+        lab_mejorado = cv2.merge((self._clahe.apply(l), a, b))
+        return cv2.cvtColor(lab_mejorado, cv2.COLOR_LAB2BGR)
 
     def detectar(self, imagen: np.ndarray) -> list[dict]:
+        imagen = self._compensar_iluminacion(imagen)
         alto, ancho = imagen.shape[:2]
         escala = min(self.tamano / alto, self.tamano / ancho)
         redimensionada = cv2.resize(imagen, (max(1, int(ancho * escala)), max(1, int(alto * escala))))

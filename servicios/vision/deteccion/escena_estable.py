@@ -10,6 +10,15 @@ def interseccion(a, b):
     return area / union if union > 0 else 0
 
 
+def fraccion_en_roi(caja, roi):
+    area_caja = max(0.0, caja[2] - caja[0]) * max(0.0, caja[3] - caja[1])
+    if area_caja <= 0:
+        return 0.0
+    ancho = max(0.0, min(caja[2], roi[2]) - max(caja[0], roi[0]))
+    alto = max(0.0, min(caja[3], roi[3]) - max(caja[1], roi[1]))
+    return (ancho * alto) / area_caja
+
+
 class EscenaEstable:
     def __init__(self):
         self.observaciones = deque(maxlen=5)
@@ -21,12 +30,19 @@ class EscenaEstable:
         dentro, borde = [], False
         for deteccion in detecciones:
             caja = deteccion["caja"]
-            if caja[2] <= roi[0] or caja[0] >= roi[2] or caja[3] <= roi[1] or caja[1] >= roi[3]:
+            cx = (caja[0] + caja[2]) * 0.5
+            cy = (caja[1] + caja[3]) * 0.5
+            centro_dentro = roi[0] <= cx <= roi[2] and roi[1] <= cy <= roi[3]
+            fraccion = fraccion_en_roi(caja, roi)
+            if fraccion < 0.20 and not centro_dentro:
+                # Fuera de la caja: se ignora completamente.
                 continue
-            if caja[0] < roi[0] or caja[1] < roi[1] or caja[2] > roi[2] or caja[3] > roi[3]:
-                borde = True
-            else:
+            if centro_dentro and fraccion >= 0.50:
+                # Centro del objeto dentro de la caja y al menos 50% de su área dentro.
                 dentro.append(deteccion)
+            else:
+                # Parcialmente en el borde: pedir centrar el objeto.
+                borde = True
         conteo = dict(Counter(x["clase"] for x in dentro))
         ambiguo = borde or any(x["ambiguo"] for x in dentro)
         if ambiguo:
@@ -56,4 +72,5 @@ class EscenaEstable:
         estable = len(self.observaciones) == 5 and reloj - self.desde >= 0.8
         return {"cantidades": conteo, "estable": estable, "ambiguo": ambiguo,
                 "observaciones": len(self.observaciones), "detecciones": dentro,
-                "limitacion": "Solo objetos visibles; las clases desconocidas pueden no detectarse."}
+                "motivoPendiente": "Centra el objeto dentro de la zona de la caja." if borde else None,
+                "limitacion": "Cuenta objetos cuyo centro esté dentro de la zona de la caja."}
