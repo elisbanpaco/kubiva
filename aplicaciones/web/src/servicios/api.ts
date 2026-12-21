@@ -11,13 +11,16 @@ export async function api<T>(ruta: string, opciones?: RequestInit): Promise<T> {
     cabeceras.set("X-CSRF-TOKEN", (await csrf.json()).token);
   }
   const respuesta = await fetch(`/api${ruta}`, { ...opciones, headers: cabeceras, cache: "no-store" });
+  const texto = await respuesta.text();
   if (!respuesta.ok) {
-    const texto = await respuesta.text();
-    let mensaje = respuesta.status === 401 ? "Inicie sesión con sus credenciales."
+    const credencialesRechazadas = respuesta.status === 401 && ruta.startsWith("/autenticacion/login");
+    let mensaje = credencialesRechazadas ? "Correo o contraseña incorrectos. Si realizó varios intentos, espere unos minutos."
+      : respuesta.status === 401 ? "Inicie sesión con sus credenciales."
       : respuesta.status === 403 ? "Su cuenta no tiene permiso para esta acción."
+      : respuesta.status === 429 ? "Demasiados intentos. Espere un minuto y vuelva a intentarlo."
       : respuesta.status >= 500 ? "La API no está disponible. Revise el servicio y PostgreSQL."
       : "No se pudo completar la operación.";
-    if (respuesta.status < 500 && texto) {
+    if (respuesta.status < 500 && texto && !credencialesRechazadas) {
       try {
         const problema = JSON.parse(texto);
         mensaje = problema.detail ?? problema.errores?.join("; ") ??
@@ -26,7 +29,7 @@ export async function api<T>(ruta: string, opciones?: RequestInit): Promise<T> {
     }
     throw new ErrorApi(respuesta.status, mensaje);
   }
-  return respuesta.status === 204 ? undefined as T : respuesta.json();
+  return texto.trim() ? JSON.parse(texto) as T : undefined as T;
 }
 
 export const json = (method: string, datos: unknown): RequestInit => ({ method, body: JSON.stringify(datos) });
