@@ -1,31 +1,32 @@
-# Arquitectura inicial
+# Arquitectura actual
 
-Monorepo con una API modular .NET, una web Next.js y un proceso Python de visión. El motor tiene manifiesto, lockfile, versión de Python y entorno propios en `servicios/vision`; se retiró de la raíz la inicialización Python duplicada. La aplicación móvil aún no se implementó.
+Monorepo local: Next.js, API ASP.NET Core, PostgreSQL/PostGIS, proceso Python/OpenCV y app Flutter/Android con actividad Kotlin/ARCore. Operación y límites en [MVP local](mvp-local.md).
 
-## Flujo actual
+## Servicios y red
 
-Navegador → Next.js `/api/*` → controladores .NET → EF Core → PostgreSQL/PostGIS.
+`iniciar_local.py` inicia PostgreSQL exclusivamente con `docker --context default compose`, conserva su volumen y ejecuta las aplicaciones nativas en el host. No utiliza Docker Desktop. La API y la web pueden enlazar una IP privada explícita; Python permanece en loopback. No hay exposición pública ni HTTPS configurado.
 
-La API es la única autoridad de negocio. Identity proporciona cookies web y tokens bearer opacos; no existe un emisor JWT propio. `/api/autenticacion/register` devuelve 404. `/api/usuarios` exige administrador y crea cuentas dentro de su organización con un rol permitido, usando una transacción.
+Navegador → Next.js `/api/*` → API → EF Core → PostgreSQL. Flutter → REST → API. API → REST autenticado con secreto interno → Python. Kotlin ejecuta medición ARCore en el teléfono, sin enviar un stream a la PC.
 
-Los datos empresariales se filtran por la organización incluida en claims firmados por Identity. Las referencias de SKU y pedido son únicas por organización; las relaciones de detalles usan claves compuestas para impedir mezclar productos/pedidos de otras organizaciones. Los roles y usuarios de Identity son globales; sus consultas de administración se limitan explícitamente a la organización del actor.
+## Identidad y aislamiento
 
-Catálogo y pedidos registran auditoría en el mismo `SaveChanges` que la mutación. Los pedidos usan una versión de concurrencia para rechazar escrituras simultáneas. Solo se permite `Creado → EnPreparacion` mediante selección de responsable; las otras transiciones se implementarán junto con sus requisitos y evidencias. Los productos usados en pedidos no se pueden renombrar/reclasificar. La baja de producto es lógica; la eliminación de pedidos solo se admite antes de iniciar preparación y conserva la auditoría.
+Identity proporciona cookies HttpOnly para web y tokens bearer opacos para Android. No hay registro público ni emisor JWT propio. Administración crea personal con rol y organización. Operaciones de negocio se filtran por organización; referencias y relaciones compuestas evitan mezclar pedidos/productos.
 
-La web mantiene el estado remoto en TanStack Query. No almacena tokens en localStorage. Cada escritura obtiene token antiforgery, además de comprobarse el origen en la API para clientes de navegador. El login de Identity limita diez solicitudes por IP/minuto. Android usará el mismo login con tokens de Identity y Secure Storage cuando exista la app.
+Las escrituras con cookies requieren antiforgery y origen permitido. El login explícito `useCookies=false` devuelve tokens y no establece sesión de navegador. La sesión móvil exige además una prueba facial protegida con Data Protection, vinculada a usuario, token y versión del enrolamiento, durante una hora. Revocar la referencia invalida esa prueba. La web conserva credenciales para operación supervisada.
 
-SignalR agrega conexiones exclusivamente al grupo de la organización autenticada y publica identificadores de pedidos cambiados. El dashboard y la estación actual consultan snapshots REST periódicamente; la suscripción web y reconexión SignalR se incorporarán con la persistencia de observaciones y los siguientes módulos.
+El enrolamiento facial es presencial y administrativo, con consentimiento. Python calcula una referencia SFace o compara una captura 1:1; la API cifra la referencia con Data Protection y no persiste la fotografía facial. Las referencias expiran a los 90 días; una tarea horaria elimina las vencidas cuando la API está operativa. No hay prueba de vida. Las claves privadas locales requieren copia de seguridad junto con la base.
 
-La estación usa REST hacia un proceso Python autenticado con secreto interno, sin acceso a PostgreSQL. Para iniciar captura, la API valida pedido en preparación y que el usuario sea el responsable seleccionado. Python reserva la estación por organización y contexto; se comprueba la organización bajo bloqueo al consultar imágenes/observaciones o detener, evitando mezclar capturas en cambios concurrentes. El cliente recibe JPEG limitado mediante la API, con límite de seis solicitudes por usuario/segundo; el secreto nunca llega al navegador. La cámara es un único `VideoCapture`; otro hilo consume exclusivamente el último frame. El adaptador YOLOX carga una sesión ONNX CPU una sola vez y valida manifiesto/hash/contrato. Sin pesos no hay detecciones. No se ha implementado todavía la confirmación ni la persistencia de inspecciones/fotos.
+## Inspección y trazabilidad
 
-## Límites pendientes
+La API es autoridad de estados. Preparar selecciona responsable. Solo evidencia real, reciente, estable y coincidente permite `Verificado`; una discrepancia conserva preparación. La API obtiene de Python el resultado y el JPEG del mismo fotograma. La última inspección se guarda transaccionalmente en la operación del pedido; la foto solo se sirve mediante endpoint autenticado.
 
-- No existen aún entidades/evidencias de inspección, paquetes, mediciones, sesiones de carga, eventos, envíos, posiciones o entregas. No se sustituyen por contadores ni estados inventados.
-- Falta la verificación facial posterior al login, el consentimiento/retención y la alternativa autorizada. La sesión actual representa únicamente credenciales de cuenta.
-- PostGIS se declara en la migración; las coordenadas e índices espaciales se incorporarán con envíos reales.
-- No se ha verificado todavía la migración en PostgreSQL ni las acciones autenticadas, porque no hay servidor de base de datos arrancado.
-- Faltan almacenamiento privado de fotos, autenticación Python, idempotencia de eventos/GPS y revisión integral de despliegue.
-- No se sirve contenido privado desde una carpeta estática ni se ha publicado el sistema en internet.
+Un pedido representa una caja. Medir registra dimensiones en metros y método explícito `arcore_depth` o `cinta_manual`. La app nativa obtiene cuatro vértices mediante hit-tests, comprueba profundidad, seguimiento y perpendicularidad y devuelve dimensiones. La precisión debe contrastarse físicamente.
+
+El planificador organiza cajas medidas en filas sobre el piso, admite giro horizontal, respeta dimensiones y declara no colocados. El plan es provisional y no se persiste como autorización de carga; no considera peso o apilamiento.
+
+Python mantiene una captura única y un hilo de inferencia que consume el último fotograma. El adaptador YOLOX carga ONNX CPU y valida contrato/manifiesto. La estación se reserva por organización y pedido. En modo carga usa una caja seleccionada por sesión y una línea vertical con histéresis; los retrocesos descuentan y varias cajas bloquean. Confirmar el cruce permite preparar despacho. No es tracking multiobjeto ni identificación automática de pedidos.
+
+Despachar asigna repartidor. Flutter guarda coordenadas en una cola privada por servidor/cuenta y envía lotes con UUID; reintentos no duplican ni modifican puntos. Se registra fecha y precisión. La API valida responsable, organización, coordenadas y ventana temporal. La web muestra un mapa local de coordenadas con polling; el hub SignalR está disponible, pero aún no hay suscripción web. Entrega e incidencia son acciones distintas del repartidor. No se promete GPS con app cerrada ni firma de recepción.
 
 ## Dependencias y licencias
 

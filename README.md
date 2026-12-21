@@ -1,8 +1,8 @@
 # CargoProof AI
 
-MVP en construcción para control de pedidos, inspección visual y trazabilidad logística. El alcance, las fases y sus criterios de validación están en [documentacion/plan.md](documentacion/plan.md).
+MVP en construcción para control de pedidos, inspección visual y trazabilidad logística. El alcance y las fases están en [documentacion/plan.md](documentacion/plan.md). Para arrancar el incremento actual y usar Flutter, siga [MVP local](documentacion/mvp-local.md).
 
-Implementado en este incremento: API .NET 10 con Identity, roles, organización, catálogo, pedidos, selección de responsable, auditoría y migración inicial; web Next.js y estación conectadas mediante proxy del mismo origen; motor Python con captura única, previsualización y adaptador ONNX YOLOX. **Todavía no está implementado el flujo integral A–G.** No hay reconocimiento, mediciones ni posiciones simuladas.
+Base inicial (el incremento local actual se detalla en [MVP local](documentacion/mvp-local.md)): API .NET 10 con Identity, roles, organización, catálogo, pedidos, selección de responsable, auditoría y migración inicial; web Next.js y estación conectadas mediante proxy del mismo origen; motor Python con captura única, previsualización y adaptador ONNX YOLOX. **El flujo integral aún requiere validación con base y dispositivos físicos.** No hay reconocimiento, mediciones ni posiciones simuladas.
 
 ## Estructura del repositorio
 
@@ -20,10 +20,10 @@ La raíz organiza el monorepo y la configuración compartida. El proyecto Python
 
 - SDK .NET 10 compatible con `global.json` y runtime **ASP.NET Core 10.0.16 o parche posterior de .NET 10**. El proyecto exige esa versión mínima; el runtime global 10.0.4 de la máquina de diagnóstico no alcanza.
 - Node.js 24 y **pnpm 12.18.0**. No usar npm para instalar o generar lockfiles.
-- Docker Engine/Desktop arrancado con Compose, o PostgreSQL con extensión PostGIS existente.
-- Python 3.13 y uv para el motor de visión. Flutter/Android se utilizarán en la próxima fase; aún no hay aplicación móvil.
+- Docker Engine de la terminal, contexto `default`, arrancado con Compose, o PostgreSQL con extensión PostGIS existente. El arranque del MVP no usa Docker Desktop.
+- Python 3.13 y uv para el motor de visión. La app Flutter/Android está en `aplicaciones/movil`; requiere SDK Android y un teléfono ARCore Depth para medición.
 
-No se ejecutan tests automatizados por instrucción del plan maestro. Los lockfiles de NuGet y pnpm fijan las resoluciones.
+Se priorizan compilaciones, comprobaciones manuales y verificaciones pequeñas de lógica; no se añade una suite extensa en esta etapa. Los lockfiles de NuGet y pnpm fijan las resoluciones.
 
 ## PostgreSQL, Linux y Windows
 
@@ -34,8 +34,8 @@ Bash:
 ```bash
 cp .env.ejemplo .env
 # Editar .env y definir POSTGRES_PASSWORD antes del siguiente comando.
-docker compose up -d base-datos
-docker compose ps
+docker --context default compose up -d base-datos
+docker --context default compose ps
 ```
 
 PowerShell:
@@ -43,8 +43,8 @@ PowerShell:
 ```powershell
 Copy-Item .env.ejemplo .env
 # Editar .env y definir POSTGRES_PASSWORD antes del siguiente comando.
-docker compose up -d base-datos
-docker compose ps
+docker --context default compose up -d base-datos
+docker --context default compose ps
 ```
 
 Compose publica PostgreSQL únicamente en `127.0.0.1:5434` y conserva datos en un volumen. No ejecutar `down -v` si desea conservarlos. Con una instancia existente, usar una base dedicada; la cuenta de inicialización debe poder crear la extensión PostGIS. La API no inicia ni instala Docker automáticamente.
@@ -134,9 +134,9 @@ Se utiliza Webpack, soportado por Next.js, porque Turbopack no logró abrir su p
 3. Crear un pedido con referencia, destinatario y cantidades; se pueden editar/eliminar pedidos creados. Desactivar productos conserva el historial.
 4. Abrir el detalle y seleccionar al responsable; iniciar preparación. La API valida organización, rol y estado.
 5. Administración puede crear cuentas de operario/repartidor/administrador y consultar auditoría. Los otros roles no tienen esas acciones.
-6. El responsable del pedido puede abrir Estación, seleccionar su pedido en preparación, ajustar la región de inspección e iniciar/detener la captura. Configurar primero el motor según la sección siguiente. La confirmación de inspección y su evidencia persistente siguen pendientes.
+6. El responsable del pedido puede abrir Estación, seleccionar su pedido en preparación, ajustar la región de inspección e iniciar/detener la captura. Configurar primero el motor según la sección siguiente. La confirmación guarda la última inspección y su JPEG en PostgreSQL; ver el recorrido actualizado en `documentacion/mvp-local.md`.
 
-La lista limita a 200 pedidos recientes, 500 productos y 200 entradas de auditoría; el resumen declara ese alcance. La web actualiza pedidos por REST cada 20 segundos. El hub SignalR por organización está en la API, pero su consumo en la web se integrará con las observaciones de la estación. No hay aprobación manual genérica ni transiciones a verificado sin inspección.
+La lista limita a 200 pedidos recientes, 500 productos y 200 entradas de auditoría; el resumen declara ese alcance. La web actualiza pedidos por REST cada 20 segundos. El hub SignalR por organización está en la API, pero su consumo en la web se integrará con las observaciones de la estación. No hay aprobación manual genérica: la verificación requiere observación real estable y evidencia.
 
 ## Motor de visión local
 
@@ -181,14 +181,14 @@ Linux: `VISION_BACKEND=auto` o `v4l2`, fuente `0` o `/dev/video0`, con permisos 
 
 Sin `VISION_MANIFIESTO`, la cámara puede previsualizarse, pero el reconocimiento devuelve pendiente. Para un modelo real, completar [aprendizaje/manifiesto-modelo.ejemplo.json](aprendizaje/manifiesto-modelo.ejemplo.json) con ONNX, hash, resolución, clases ordenadas y procedencia/licencias revisadas; apuntar `VISION_MANIFIESTO` a su ruta. La plantilla intencionalmente no es un modelo válido. Un error de manifiesto/pesos impide iniciar el motor.
 
-Contrato soportado: YOLOX P5, entrada float32 BGR NCHW con letterbox arriba/izquierda y padding 114, salida `[1,N,5+C]` sin NMS, strides 8/16/32. `salida_decodificada` debe coincidir con la exportación oficial. No se intenta adivinar formatos de otros detectores. CPU obligatorio; no se descargaron pesos ni se acreditó rendimiento. RT-DETR, ByteTrack y entrenamiento/exportación Colab siguen pendientes.
+Contrato soportado: YOLOX P5, entrada float32 BGR NCHW con letterbox arriba/izquierda y padding 114, salida `[1,N,5+C]` sin NMS, strides 8/16/32. `salida_decodificada` debe coincidir con la exportación oficial. No se intenta adivinar formatos de otros detectores. CPU obligatorio; no se descargaron pesos de productos ni se acreditó rendimiento. Los modelos faciales se preparan con `aprendizaje/descargar_rostro.py`. RT-DETR, ByteTrack y entrenamiento/exportación Colab siguen pendientes.
 
-El conteo de inspección compara cinco observaciones con posiciones compatibles durante al menos 0,8 segundos, sin acumular frames. Objetos ambiguos/en el borde de la región mantienen pendiente. La interfaz compara esperado/observado por clase; la coincidencia no verifica el pedido ni prueba que no haya objetos desconocidos. Las observaciones atrasadas no se muestran como estables actuales. El preview web se actualiza cada dos segundos; no promete video a 30 FPS.
+El conteo de inspección compara cinco observaciones con posiciones compatibles durante al menos 0,8 segundos, sin acumular frames. Objetos ambiguos/en el borde de la región mantienen pendiente. La interfaz compara esperado/observado por clase; la coincidencia requiere confirmar visibilidad y guardar evidencia en la API; no prueba ausencia de objetos desconocidos. Las observaciones atrasadas no se muestran como estables actuales. El preview web se actualiza cada dos segundos; no promete video a 30 FPS.
 
 ## Red, hardware y siguientes fases
 
-Los servicios enlazan loopback por defecto. Aún no hay despliegue LAN/público ni HTTPS configurado. Para la futura app, usar IP LAN configurable de la PC o ADB reverse; `localhost` del teléfono no es la PC. Abrir solo los puertos necesarios a la subred de demostración y configurar certificados confiables antes de compartirlo. Producción requerirá HTTPS, cookies Secure y autenticación interna del motor de visión. Nunca desactivar validación TLS; HTTP Android solo podrá habilitarse en debug.
+Los servicios enlazan loopback por defecto. `iniciar_local.py --ip IP_PRIVADA` habilita el acceso LAN para la app. No hay HTTPS ni despliegue público configurados. También se puede usar ADB reverse; `localhost` del teléfono no es la PC. Abrir solo los puertos necesarios a la subred de demostración y configurar certificados confiables antes de compartirlo. Producción requerirá HTTPS, cookies Secure y autenticación interna del motor de visión. Nunca desactivar validación TLS; HTTP Android solo podrá habilitarse en debug.
 
-Faltan cámara USB, teléfono ARCore/Depth, datos autorizados y modelos con clases verificadas; no se ha acreditado detección, rostro, VIO, GPS ni entrega. La compilación Android y los scripts Colab se agregarán con esas fases.
+Faltan cámara USB, teléfono ARCore/Depth, datos autorizados y modelos con clases verificadas; no se ha acreditado detección, rostro, VIO, GPS ni entrega. La app Android y su integración Kotlin/ARCore ya tienen código; el entrenamiento de productos y la validación física siguen pendientes.
 
 Diagnóstico, comprobaciones y pendientes: [documentacion/diagnostico.md](documentacion/diagnostico.md). Arquitectura inicial y límites: [documentacion/arquitectura.md](documentacion/arquitectura.md).

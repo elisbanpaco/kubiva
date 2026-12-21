@@ -16,7 +16,7 @@ El objetivo completo incluye autenticación del personal, pedidos, inspección y
 ## Decisiones y riesgos
 
 - Cada aplicación mantiene su manifiesto y entorno propios; se retiró de la raíz la inicialización Python duplicada, conservando el proyecto de visión.
-- No crear ni ejecutar tests automatizados, por instrucción expresa del plan maestro. Usar compilación y comprobaciones manuales acotadas.
+- Priorizar compilación y comprobaciones manuales acotadas; la instrucción actual permite comprobaciones pequeñas de lógica y acceso, sin una suite extensa.
 - La API es autoridad de estados y organización; visión solamente aporta observaciones.
 - Cuenta inicial por entorno, sin contraseña incorporada ni registro público. Datos demo identificados y sin aprobar operaciones reales.
 - YOLOX-Nano es el candidato CPU inicial. No activar inferencia sin pesos/clases y procedencia verificadas.
@@ -25,4 +25,10 @@ El objetivo completo incluye autenticación del personal, pedidos, inspección y
 
 ## Estado
 
-Inicio: repositorio sin implementación; README vacío, manifiesto Python y lockfile existentes. Diagnóstico documentado. Fase 2: API/web compilan y arrancan; migración generada, CRUD autenticado pendiente de servidor PostgreSQL. Fase 3 en curso: motor de captura/ONNX, proxy autenticado y estación web compilados; servicio Python arranca y comunica bloqueo sin cámara/pesos. Faltan persistencia/confirmación de inspección y foto, captura/dataset/entrenamiento Colab y verificación física. Fases 4–8 pendientes.
+Base PostgreSQL/PostGIS operativa en Docker `default`, migraciones aplicadas, administrador inicializado y comprobaciones HTTP autenticadas correctas. API y web de producción compilan. Flutter/Android y Kotlin/ARCore compilan y generan APK debug; análisis Dart y comprobación mínima de acceso correctos.
+
+La inspección tiene confirmación y última evidencia persistida, pero requiere cámara y modelo de productos/cajas para acreditarse físicamente. Rostro usa YuNet/SFace con enrolamiento administrativo y sin prueba de vida; medición usa ARCore Depth con cuatro vértices y requiere contraste con cinta. El planificador provisional sin apilamiento pasó comprobaciones geométricas. La carga actual es supervisada y de una caja por sesión, sin ByteTrack multiobjeto. GPS/offline, mapa de coordenadas y cierre están implementados; falta recorrido real. No se acredita el flujo físico integral hasta disponer de hardware y datos autorizados.
+
+## Incremento local del 20/12/2026
+
+Se añade código para evidencia y confirmación, enrolamiento y comparación facial supervisada, Flutter/Android y medición Kotlin/ARCore, planificación sin apilamiento, cruce de una caja por sesión y despacho/GPS/cierre. Ver [MVP local](mvp-local.md) para los límites y la operación. El estado de una fase depende de las verificaciones reales del diagnóstico; no se marca completada por tener código. La instrucción actual permite comprobaciones pequeñas sin una suite extensa.
