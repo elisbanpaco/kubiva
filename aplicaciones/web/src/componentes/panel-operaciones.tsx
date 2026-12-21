@@ -1,13 +1,12 @@
 "use client";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, Camera, ClipboardList, LayoutDashboard, LogOut, PackageCheck, RefreshCw, ScrollText, Users } from "lucide-react";
+import { Boxes, Camera, ClipboardList, LayoutDashboard, LogOut, PackageCheck, Pause, Play, RefreshCw, ScrollText, Users } from "lucide-react";
 import { api, ErrorApi, json } from "@/servicios/api";
 import type { Pedido, Producto, Usuario } from "@/tipos/operaciones";
 import { PanelCatalogo } from "@/modulos/catalogo/panel-catalogo";
 import { PanelPedidos } from "@/modulos/pedidos/panel-pedidos";
 import { PanelAuditoria, PanelUsuarios } from "@/modulos/usuarios/panel-usuarios";
-import { Button } from "@/componentes/ui/button";
 import { PanelEstacion } from "@/modulos/inspeccion/panel-estacion";
 import { PanelLogistica } from "@/modulos/logistica/panel-logistica";
 
@@ -17,59 +16,162 @@ export function PanelOperaciones() {
   const yo = useQuery({ queryKey: ["yo"], queryFn: () => api<Usuario>("/autenticacion/yo") });
   const productos = useQuery({ queryKey: ["productos"], queryFn: () => api<Producto[]>("/productos"), enabled: !!yo.data });
   const pedidos = useQuery({ queryKey: ["pedidos"], queryFn: () => api<Pedido[]>("/pedidos"), enabled: !!yo.data, refetchInterval: 20_000 });
+  const pausa = useQuery({ queryKey: ["operacion-pausa"], queryFn: () => api<{ pausado: boolean }>("/logistica/pausa"), enabled: !!yo.data, refetchInterval: 10_000 });
+  const cambiarPausa = useMutation({
+    mutationFn: (pausado: boolean) => api<{ pausado: boolean }>("/logistica/pausa", json("POST", { pausado })),
+    onSuccess: () => { void cliente.invalidateQueries({ queryKey: ["operacion-pausa"] }); },
+  });
   const entrar = useMutation({ mutationFn: (datos: unknown) => api("/autenticacion/login?useCookies=true", json("POST", datos)),
     onSuccess: () => { cliente.clear(); void yo.refetch(); } });
   const salir = useMutation({ mutationFn: () => api("/autenticacion/salir", { method: "POST" }),
     onSuccess: () => { cliente.clear(); seleccionar("Resumen"); void yo.refetch(); } });
   const sinSesion = yo.error instanceof ErrorApi && yo.error.estado === 401;
+
   if (yo.isPending) return <main><p role="status">Conectando con CargoProof…</p></main>;
-  if (!yo.data) return <main className="acceso"><div className="marca"><PackageCheck /> CargoProof AI</div>
-    <h1>Control de operaciones</h1><p className="secundario">Acceda con la cuenta creada por su administrador.</p>
-    {!sinSesion && <p className="error" role="alert">{yo.error?.message ?? "No se pudo consultar la sesión."}</p>}
-    <section className="tarjeta"><form onSubmit={e => { e.preventDefault(); entrar.mutate(Object.fromEntries(new FormData(e.currentTarget))); }}>
-      <label>Correo<input name="email" type="email" autoComplete="username" required /></label>
-      <label>Contraseña<input name="password" type="password" autoComplete="current-password" required /></label>
-      <Button disabled={entrar.isPending}>Iniciar sesión</Button>
-    </form>{entrar.error && <p className="error" role="alert">{entrar.error.message}</p>}</section>
-  </main>;
+
+  if (!yo.data) return (
+    <main className="acceso">
+      <div className="marca">
+        <img src="/marca/logo.webp" alt="" className="marca-icono" width={30} height={30} />
+        CargoProof AI
+      </div>
+      <h1>Iniciar sesión</h1>
+      <p className="secundario">Ingresa con la cuenta asignada por tu administrador.</p>
+      <img src="/marca/hero.webp" alt="Estación de inspección visual CargoProof AI" className="hero-imagen" style={{ marginBottom: "1rem" }} />
+      {!sinSesion && <p className="error" role="alert">{yo.error?.message ?? "No se pudo consultar la sesión."}</p>}
+      <section className="tarjeta">
+        <form onSubmit={e => { e.preventDefault(); entrar.mutate(Object.fromEntries(new FormData(e.currentTarget))); }}>
+          <label>Correo electrónico
+            <input name="email" type="email" placeholder="nombre@empresa.local" autoComplete="username" required />
+          </label>
+          <label>Contraseña
+            <input name="password" type="password" placeholder="Tu contraseña" autoComplete="current-password" required />
+          </label>
+          <button className="primario" disabled={entrar.isPending}>
+            {entrar.isPending ? "Verificando…" : "Entrar al panel"}
+          </button>
+        </form>
+        {entrar.error && <p className="error" role="alert">{entrar.error.message}</p>}
+      </section>
+    </main>
+  );
+
   const admin = yo.data.roles.includes("administrador");
-  const opciones = [{ nombre: "Resumen", Icono: LayoutDashboard }, { nombre: "Pedidos", Icono: ClipboardList },
+  const opciones = [
+    { nombre: "Resumen", Icono: LayoutDashboard },
+    { nombre: "Pedidos", Icono: ClipboardList },
     { nombre: "Logística", Icono: PackageCheck },
-    { nombre: "Catálogo", Icono: Boxes }, ...(yo.data.roles.some(r => ["administrador", "operario"].includes(r))
-      ? [{ nombre: "Estación", Icono: Camera }] : []), ...(admin ? [{ nombre: "Personal", Icono: Users }, { nombre: "Auditoría", Icono: ScrollText }] : [])];
+    { nombre: "Catálogo", Icono: Boxes },
+    ...(yo.data.roles.some(r => ["administrador", "operario"].includes(r)) ? [{ nombre: "Estación", Icono: Camera }] : []),
+    ...(admin ? [{ nombre: "Personal", Icono: Users }, { nombre: "Auditoría", Icono: ScrollText }] : []),
+  ];
   const cargando = productos.isPending || pedidos.isPending;
   const error = productos.error ?? pedidos.error;
-  return <div className="estructura">
-    <aside><div className="marca"><PackageCheck /> CargoProof AI</div><nav aria-label="Secciones de operaciones">
-      {opciones.map(({ nombre, Icono }) => <button key={nombre} aria-current={seccion === nombre ? "page" : undefined}
-        onClick={() => seleccionar(nombre)}><Icono size={18} />{nombre}</button>)}
-    </nav><div className="pie-lateral">Control y trazabilidad<br />Entorno local de desarrollo</div></aside>
-    <main><header><div><small>OPERACIONES / {seccion.toUpperCase()}</small><h1>{seccion === "Resumen" ? "Centro de operaciones" : seccion}</h1>
-      <span className="secundario">{yo.data.nombre} · {yo.data.roles.join(", ")}</span></div>
-      <div className="acciones"><button aria-label="Actualizar datos" onClick={() => { void cliente.invalidateQueries(); }}><RefreshCw size={18} /></button>
-        <Button variant="outline" disabled={salir.isPending} onClick={() => salir.mutate()}><LogOut size={16} /> Salir</Button></div>
-    </header>
-      <div className="aviso">MVP local · Una caja por pedido. Reconocimiento y medición requieren modelos y dispositivos reales; valide las medidas con cinta antes de utilizarlas.</div>
-      {salir.error && <p className="error" role="alert">{salir.error.message}</p>}
-      {error && <p className="error" role="alert">{error.message}</p>}
-      {cargando && <p role="status">Cargando registros de la organización…</p>}
-      {!cargando && !error && seccion === "Resumen" && <>
-        <div className="resumen">
-          {[{ nombre: "Pedidos registrados", valor: pedidos.data?.length ?? 0 },
-            { nombre: "En preparación", valor: pedidos.data?.filter(p => p.estado === "EnPreparacion").length ?? 0 },
-            { nombre: "Productos activos", valor: productos.data?.filter(p => p.activo).length ?? 0 }].map(x =>
-              <section className="tarjeta" key={x.nombre}><span className="secundario">{x.nombre}</span><strong>{x.valor}</strong></section>)}
-        </div><section className="tarjeta"><h2>Preparar un pedido</h2><p>Registre el catálogo, cree un pedido con sus cantidades esperadas y seleccione al responsable de preparación.</p>
-          <div className="acciones"><Button onClick={() => seleccionar("Pedidos")}>Ver pedidos</Button>
-            <button onClick={() => seleccionar("Catálogo")}>Abrir catálogo</button></div>
-          <p className="secundario">Resumen de los últimos 200 pedidos y hasta 500 productos. La lista se actualiza cada 20 segundos.</p></section>
-      </>}
-      {!cargando && !error && seccion === "Pedidos" && <PanelPedidos pedidos={pedidos.data ?? []} productos={productos.data ?? []} usuario={yo.data} />}
-      {!cargando && !error && seccion === "Catálogo" && <PanelCatalogo productos={productos.data ?? []} administrador={admin} />}
-      {!cargando && !error && seccion === "Estación" && <PanelEstacion pedidos={pedidos.data ?? []} usuario={yo.data} />}
-      {!cargando && !error && seccion === "Logística" && <PanelLogistica pedidos={pedidos.data ?? []} usuario={yo.data} />}
-      {admin && seccion === "Personal" && <PanelUsuarios />}
-      {admin && seccion === "Auditoría" && <PanelAuditoria />}
-    </main>
-  </div>;
+  const listaPedidos = pedidos.data ?? [];
+  const listaProductos = productos.data ?? [];
+
+  return (
+    <div className="estructura">
+      <aside>
+        <div className="marca">
+          <img src="/marca/logo.webp" alt="" className="marca-icono" width={30} height={30} />
+          CargoProof AI
+        </div>
+        <nav aria-label="Secciones de operaciones">
+          {opciones.map(({ nombre, Icono }) => (
+            <button key={nombre} aria-current={seccion === nombre ? "page" : undefined} onClick={() => seleccionar(nombre)}>
+              <Icono size={18} strokeWidth={1.9} />{nombre}
+            </button>
+          ))}
+        </nav>
+        <div className="pie-lateral">
+          Control y trazabilidad<br />Entorno local
+        </div>
+      </aside>
+      <main>
+        <header>
+          <div>
+            <h1>{seccion === "Resumen" ? "Centro de operaciones" : seccion}</h1>
+            <span className="secundario">{yo.data.nombre} · {yo.data.roles.join(", ")}</span>
+          </div>
+          <div className="acciones">
+            {admin && (
+              <button
+                className={pausa.data?.pausado ? "primario" : undefined}
+                disabled={cambiarPausa.isPending}
+                onClick={() => cambiarPausa.mutate(!pausa.data?.pausado)}
+              >
+                {pausa.data?.pausado ? <><Play size={16} /> Reanudar operación</> : <><Pause size={16} /> Pausar (receso)</>}
+              </button>
+            )}
+            <button aria-label="Actualizar datos" title="Actualizar datos" onClick={() => { void cliente.invalidateQueries(); }}>
+              <RefreshCw size={16} /> Actualizar
+            </button>
+            <button disabled={salir.isPending} onClick={() => salir.mutate()}>
+              <LogOut size={16} /> Salir
+            </button>
+          </div>
+        </header>
+
+        {pausa.data?.pausado && (
+          <div className="aviso" role="status">
+            <strong>Operación en pausa (receso):</strong> la detección visual y la recopilación de tracking GPS están pausadas sin apagar el sistema. Pulsa «Reanudar operación» al volver.
+          </div>
+        )}
+        {cambiarPausa.error && <p className="error" role="alert">{cambiarPausa.error.message}</p>}
+
+        {salir.error && <p className="error" role="alert">{salir.error.message}</p>}
+        {error && <p className="error" role="alert">{error.message}</p>}
+        {cargando && <p role="status">Cargando registros de la organización…</p>}
+
+        {!cargando && !error && seccion === "Resumen" && <>
+          <div className="resumen">
+            {[
+              { nombre: "Pedidos totales", valor: listaPedidos.length },
+              { nombre: "En preparación", valor: listaPedidos.filter(p => p.estado === "EnPreparacion").length },
+              { nombre: "Verificados / Medidos", valor: listaPedidos.filter(p => ["Verificado", "Medido"].includes(p.estado)).length },
+              { nombre: "Productos activos", valor: listaProductos.filter(p => p.activo).length },
+            ].map(x => (
+              <section className="tarjeta" key={x.nombre}>
+                <span className="secundario">{x.nombre}</span>
+                <strong>{x.valor}</strong>
+              </section>
+            ))}
+          </div>
+          <section className="tarjeta">
+            <div className="hero-flujo">
+              <div>
+                <div className="acciones" style={{ marginBottom: ".75rem" }}>
+                  <div className="mosaico-animado" role="img" aria-label="Secuencia animada de escaneo y verificación de caja" />
+                  <div>
+                    <h2 style={{ marginBottom: ".2rem" }}>Flujo de operación</h2>
+                    <small>Inspección cenital → Odometría ARCore → Tracking</small>
+                  </div>
+                </div>
+                <p className="secundario">
+                  Una caja por pedido. Inspecciona productos electrónicos con la cámara USB, mide el paquete automáticamente desde el celular y monitorea el espacio y recorrido en Logística.
+                </p>
+                <div className="acciones" style={{ marginTop: "1rem" }}>
+                  <button className="primario" onClick={() => seleccionar("Pedidos")}>Ir a Pedidos</button>
+                  <button onClick={() => seleccionar("Catálogo")}>Configurar Catálogo</button>
+                  {yo.data.roles.some(r => ["administrador", "operario"].includes(r)) && (
+                    <button onClick={() => seleccionar("Estación")}>Abrir Estación</button>
+                  )}
+                  <button onClick={() => seleccionar("Logística")}>Ver Logística</button>
+                </div>
+              </div>
+              <img src="/marca/hero.webp" alt="Ilustración de inspección visual de paquetes electrónicos" className="hero-imagen" />
+            </div>
+          </section>
+        </>}
+
+        {!cargando && !error && seccion === "Pedidos" && <PanelPedidos pedidos={listaPedidos} productos={listaProductos} usuario={yo.data} />}
+        {!cargando && !error && seccion === "Catálogo" && <PanelCatalogo productos={listaProductos} administrador={admin} />}
+        {!cargando && !error && seccion === "Estación" && <PanelEstacion pedidos={listaPedidos} usuario={yo.data} />}
+        {!cargando && !error && seccion === "Logística" && <PanelLogistica pedidos={listaPedidos} usuario={yo.data} />}
+        {admin && seccion === "Personal" && <PanelUsuarios />}
+        {admin && seccion === "Auditoría" && <PanelAuditoria />}
+      </main>
+    </div>
+  );
 }
