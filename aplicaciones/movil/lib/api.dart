@@ -9,7 +9,7 @@ class Api {
   String base = '';
   String? token, prueba;
 
-  Future<void> entrar(String origen, String correo, String clave) async {
+  String _validarOrigen(String origen) {
     final uri = Uri.tryParse(origen.trim());
     if (uri == null ||
         uri.host.isEmpty ||
@@ -25,7 +25,11 @@ class Api {
     if (!kDebugMode && uri.scheme != 'https') {
       throw Exception('HTTP local solo está habilitado en debug.');
     }
-    base = uri.origin;
+    return uri.origin;
+  }
+
+  Future<void> entrar(String origen, String correo, String clave) async {
+    base = _validarOrigen(origen);
     token = null;
     prueba = null;
     final respuesta = await solicitar(
@@ -36,6 +40,30 @@ class Api {
     token = respuesta['accessToken'];
     await almacenamiento.write(key: 'sesion', value: token);
     await almacenamiento.write(key: 'origen', value: base);
+    await almacenamiento.write(key: 'correo', value: correo);
+  }
+
+  Future<void> entrarConRostro(
+    String origen,
+    String correo,
+    String fotoBase64,
+  ) async {
+    base = _validarOrigen(origen);
+    token = null;
+    prueba = null;
+    final respuesta = await solicitar(
+      '/rostro/login',
+      metodo: 'POST',
+      datos: {
+        'email': correo,
+        'fotoBase64': fotoBase64,
+        'consentimiento': true,
+      },
+    );
+    token = respuesta['accessToken'];
+    await almacenamiento.write(key: 'sesion', value: token);
+    await almacenamiento.write(key: 'origen', value: base);
+    await almacenamiento.write(key: 'correo', value: correo);
   }
 
   Future<dynamic> solicitar(
@@ -66,6 +94,23 @@ class Api {
       throw Exception(mensaje);
     }
     return respuesta.statusCode == 204 ? null : jsonDecode(respuesta.body);
+  }
+
+  Stream<Map<String, dynamic>> escucharEventos(http.Client cliente) async* {
+    final solicitud = http.Request('GET', Uri.parse('$base/api/logistica/eventos'));
+    solicitud.headers['Accept'] = 'text/event-stream';
+    if (token != null) solicitud.headers['Authorization'] = 'Bearer $token';
+    final respuesta = await cliente.send(solicitud);
+    if (respuesta.statusCode >= 400) {
+      throw Exception('Canal de eventos HTTP ${respuesta.statusCode}');
+    }
+    await for (final linea in respuesta.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())) {
+      if (!linea.startsWith('data: ')) continue;
+      final decodificado = jsonDecode(linea.substring(6));
+      if (decodificado is Map<String, dynamic>) yield decodificado;
+    }
   }
 
   Future<void> salir() async {

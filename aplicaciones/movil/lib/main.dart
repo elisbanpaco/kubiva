@@ -1,15 +1,13 @@
 import 'package:flutter/material.dart';
 
+import 'diseno/tokens.dart';
 import 'operaciones.dart';
 
 void main() => runApp(
   MaterialApp(
     title: 'CargoProof',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff14644e)),
-      useMaterial3: true,
-    ),
+    theme: temaCargoProof(),
     home: const Operaciones(),
   ),
 );

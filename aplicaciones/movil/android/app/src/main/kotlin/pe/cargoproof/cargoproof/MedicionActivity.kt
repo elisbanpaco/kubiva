@@ -7,10 +7,10 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.ar.core.*
 import java.nio.ByteBuffer
@@ -19,6 +19,8 @@ import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sqrt
 
 class MedicionActivity : Activity(), GLSurfaceView.Renderer {
@@ -33,30 +35,38 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
     private var ultimaIndicacion = ""
     private val vertices = buffer(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
     private val uv = buffer(FloatArray(8))
-    private val anclas = mutableListOf<Anchor>()
-    @Volatile private var marcar = false
-    @Volatile private var aceptar = false
-    @Volatile private var limpiar = false
-    private val pasos = arrayOf("Apunta al vértice O de la caja y marca.", "Marca el vértice vecino del largo desde O.",
-        "Marca el vértice vecino del ancho desde O.", "Marca el vértice vecino del alto desde O.")
+
+    // Captura automática sin botones: acumula puntos 3D Depth al mover el celular alrededor de la caja.
+    private val puntos = mutableListOf<FloatArray>()
+    private var framesUtiles = 0
+    private var ultimoMuestreoMs = 0L
+    private var ultimaMedida: DoubleArray? = null
+    private var establesConsecutivas = 0
+    @Volatile private var terminado = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        vista = GLSurfaceView(this).apply { setEGLContextClientVersion(2); preserveEGLContextOnPause = true; setRenderer(this@MedicionActivity) }
+        vista = GLSurfaceView(this).apply {
+            setEGLContextClientVersion(2)
+            preserveEGLContextOnPause = true
+            setRenderer(this@MedicionActivity)
+        }
         val contenedor = FrameLayout(this)
         contenedor.addView(vista)
-        texto = TextView(this).apply { setTextColor(Color.WHITE); textSize = 18f; setBackgroundColor(0xBB000000.toInt()); setPadding(20, 35, 20, 20) }
+        texto = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setBackgroundColor(0xCC0F3329.toInt())
+            setPadding(24, 42, 24, 24)
+        }
         contenedor.addView(texto, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-        contenedor.addView(TextView(this).apply { text = "+"; textSize = 42f; setTextColor(Color.WHITE); gravity = Gravity.CENTER },
-            FrameLayout.LayoutParams(70, 70, Gravity.CENTER))
-        val botones = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xBB000000.toInt()) }
-        botones.addView(Button(this).apply { text = "Marcar vértice en el centro"; setOnClickListener { marcar = true } })
-        botones.addView(Button(this).apply { text = "Reiniciar puntos"; setOnClickListener { limpiar = true } })
-        botones.addView(Button(this).apply { text = "Aceptar medición"; setOnClickListener { aceptar = true } })
-        botones.addView(Button(this).apply { text = "Cancelar"; setOnClickListener { finish() } })
-        contenedor.addView(botones, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        val cancelar = Button(this).apply {
+            text = "Cancelar"
+            setOnClickListener { finish() }
+        }
+        contenedor.addView(cancelar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(contenedor)
-        indicar("Mueve lentamente el teléfono alrededor de la caja para obtener profundidad.")
+        indicar("Apunta a la caja y mueve el celular lentamente alrededor. Se guardará automáticamente.")
     }
 
     override fun onResume() {
@@ -68,17 +78,26 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
                 }
                 val nueva = Session(this)
                 if (!nueva.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
-                    nueva.close(); fallar("Este teléfono no admite ARCore Depth. Usa un equipo compatible."); return
+                    nueva.close()
+                    fallar("Este teléfono no admite ARCore Depth. Usa un equipo compatible.")
+                    return
                 }
-                nueva.configure(Config(nueva).apply { depthMode = Config.DepthMode.AUTOMATIC; updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE })
+                nueva.configure(Config(nueva).apply {
+                    depthMode = Config.DepthMode.AUTOMATIC
+                    planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+                    updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                })
                 sesion = nueva
             }
-            sesion?.resume(); vista.onResume()
-        } catch (e: Exception) { fallar("No se pudo iniciar ARCore: ${e.javaClass.simpleName}") }
+            sesion?.resume()
+            vista.onResume()
+        } catch (e: Exception) {
+            fallar("No se pudo iniciar ARCore: ${e.javaClass.simpleName}")
+        }
     }
 
     override fun onPause() { vista.onPause(); sesion?.pause(); super.onPause() }
-    override fun onDestroy() { anclas.forEach { it.detach() }; sesion?.close(); super.onDestroy() }
+    override fun onDestroy() { sesion?.close(); super.onDestroy() }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         val ids = IntArray(1); GLES20.glGenTextures(1, ids, 0); textura = ids[0]
@@ -100,6 +119,7 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val s = sesion ?: return
+        if (terminado) return
         try {
             s.setCameraTextureName(textura)
             s.setDisplayGeometry(windowManager.defaultDisplay.rotation, ancho, alto)
@@ -111,40 +131,97 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
             GLES20.glUniform1i(GLES20.glGetUniformLocation(programa, "camara"), 0)
             atributo("posicion", vertices); atributo("tex", uv)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-            if (limpiar) { anclas.forEach { it.detach() }; anclas.clear(); limpiar = false }
+
             if (frame.camera.trackingState != TrackingState.TRACKING) {
-                marcar = false; aceptar = false; indicar("Seguimiento perdido. Mueve el teléfono lentamente y evita superficies sin textura."); return
+                indicar("Buscando seguimiento espacial… mueve el celular suavemente con buena luz.")
+                return
             }
-            if (marcar) {
-                marcar = false
-                if (anclas.size < 4) {
-                    try { frame.acquireDepthImage16Bits().close() }
-                    catch (_: com.google.ar.core.exceptions.NotYetAvailableException) { indicar("Aún no hay profundidad. Muévete alrededor de la caja."); return }
-                    val hit = frame.hitTest(ancho / 2f, alto / 2f).firstOrNull {
-                        val t = it.trackable
-                        t is DepthPoint || t is Plane && t.isPoseInPolygon(it.hitPose)
-                    }
-                    if (hit == null) { indicar("No hay superficie confiable en el centro. Cambia el ángulo."); return }
-                    anclas.add(hit.createAnchor())
+
+            val ahora = SystemClock.elapsedRealtime()
+            if (ahora - ultimoMuestreoMs < 160L) return
+            ultimoMuestreoMs = ahora
+
+            try { frame.acquireDepthImage16Bits().close() }
+            catch (_: com.google.ar.core.exceptions.NotYetAvailableException) {
+                indicar("Obteniendo profundidad… rodéala despacio sin alejarte demasiado.")
+                return
+            }
+
+            val planos = s.getAllTrackables(Plane::class.java)
+                .filter { it.trackingState == TrackingState.TRACKING && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
+            val alturaPiso = planos.minOfOrNull { it.centerPose.ty() }
+
+            val cam = frame.camera.pose.translation
+            var agregados = 0
+            for (ix in 0..4) {
+                for (iy in 0..4) {
+                    val sx = ancho * (0.28f + ix * 0.11f)
+                    val sy = alto * (0.28f + iy * 0.11f)
+                    val hit = frame.hitTest(sx, sy).firstOrNull { it.trackable is DepthPoint } ?: continue
+                    val p = hit.hitPose.translation
+                    val dx = p[0] - cam[0]; val dy = p[1] - cam[1]; val dz = p[2] - cam[2]
+                    val dist = sqrt(dx * dx + dy * dy + dz * dz)
+                    if (dist < 0.22f || dist > 2.5f) continue
+                    if (alturaPiso != null && p[1] < alturaPiso + 0.02f) continue
+                    puntos.add(floatArrayOf(p[0], p[1], p[2]))
+                    agregados++
                 }
             }
-            if (anclas.any { it.trackingState != TrackingState.TRACKING }) {
-                aceptar = false; indicar("Un punto perdió seguimiento. Espera o reinicia los puntos."); return
+            if (agregados == 0) return
+            framesUtiles++
+            if (puntos.size > 220) {
+                puntos.subList(0, puntos.size - 220).clear()
             }
-            if (anclas.size < 4) { aceptar = false; indicar("${anclas.size}/4 · ${pasos[anclas.size]}"); return }
-            val origen = anclas[0].pose.translation
-            val ejes = anclas.drop(1).map { a -> a.pose.translation.mapIndexed { i, v -> (v - origen[i]).toDouble() } }
-            val medidas = ejes.map { v -> sqrt(v.sumOf { it * it }) }
-            val ortogonal = (0..2).all { i -> (i+1..2).all { j -> abs(ejes[i].zip(ejes[j]).sumOf { it.first * it.second } / (medidas[i] * medidas[j])) < .2 } }
-            if (medidas.any { !it.isFinite() || it < .01 || it > 10 } || !ortogonal) {
-                aceptar = false; indicar("Los puntos no forman tres aristas perpendiculares desde O. Reinicia."); return
+
+            val progreso = min(99, (framesUtiles * 100) / 8)
+            if (puntos.size < 45 || framesUtiles < 6) {
+                indicar("Escaneando caja automáticamente… $progreso% (mueve un poco el ángulo)")
+                return
             }
-            indicar("%.3f × %.3f × %.3f m · Comprueba con cinta antes de usar.".format(*medidas.toTypedArray()))
-            if (aceptar) {
-                aceptar = false
-                runOnUiThread { setResult(RESULT_OK, Intent().putExtra("largoM", medidas[0]).putExtra("anchoM", medidas[1]).putExtra("altoM", medidas[2])); finish() }
+
+            val xs = puntos.map { it[0].toDouble() }.sorted()
+            val ys = puntos.map { it[1].toDouble() }.sorted()
+            val zs = puntos.map { it[2].toDouble() }.sorted()
+            val iBajo = (xs.size * 0.08).toInt()
+            val iAlto = max(iBajo + 1, (xs.size * 0.92).toInt() - 1)
+            val spanX = xs[iAlto] - xs[iBajo]
+            val spanZ = zs[iAlto] - zs[iBajo]
+            val spanY = if (alturaPiso != null) max(0.02, ys[iAlto] - alturaPiso) else (ys[iAlto] - ys[iBajo])
+            val largo = max(spanX, spanZ)
+            val anchoCaja = min(spanX, spanZ)
+            val altoCaja = spanY
+            val actual = doubleArrayOf(largo, anchoCaja, altoCaja)
+
+            if (actual.any { !it.isFinite() || it < 0.04 || it > 5.0 }) {
+                indicar("Acerca o centra mejor la caja en pantalla…")
+                return
             }
-        } catch (e: Exception) { marcar = false; aceptar = false; indicar("Medición no disponible: ${e.javaClass.simpleName}. Reinicia si persiste.") }
+
+            val prev = ultimaMedida
+            if (prev != null && (0..2).all { abs(actual[it] - prev[it]) <= 0.03 }) {
+                establesConsecutivas++
+            } else {
+                establesConsecutivas = 0
+            }
+            ultimaMedida = actual
+
+            indicar("Calculando… %.2f × %.2f × %.2f m (%d/3 estable)".format(largo, anchoCaja, altoCaja, establesConsecutivas))
+            if (establesConsecutivas >= 3) {
+                terminado = true
+                runOnUiThread {
+                    setResult(
+                        RESULT_OK,
+                        Intent()
+                            .putExtra("largoM", largo)
+                            .putExtra("anchoM", anchoCaja)
+                            .putExtra("altoM", altoCaja),
+                    )
+                    finish()
+                }
+            }
+        } catch (e: Exception) {
+            indicar("Ajusta el ángulo lentamente… (${e.javaClass.simpleName})")
+        }
     }
 
     private fun atributo(nombre: String, valores: FloatBuffer) {
