@@ -9,6 +9,7 @@ import { PanelPedidos } from "@/modulos/pedidos/panel-pedidos";
 import { PanelAuditoria, PanelUsuarios } from "@/modulos/usuarios/panel-usuarios";
 import { Button } from "@/componentes/ui/button";
 import { PanelEstacion } from "@/modulos/inspeccion/panel-estacion";
+import { PanelLogistica } from "@/modulos/logistica/panel-logistica";
 
 export function PanelOperaciones() {
   const cliente = useQueryClient();
@@ -33,6 +34,7 @@ export function PanelOperaciones() {
   </main>;
   const admin = yo.data.roles.includes("administrador");
   const opciones = [{ nombre: "Resumen", Icono: LayoutDashboard }, { nombre: "Pedidos", Icono: ClipboardList },
+    { nombre: "Logística", Icono: PackageCheck },
     { nombre: "Catálogo", Icono: Boxes }, ...(yo.data.roles.some(r => ["administrador", "operario"].includes(r))
       ? [{ nombre: "Estación", Icono: Camera }] : []), ...(admin ? [{ nombre: "Personal", Icono: Users }, { nombre: "Auditoría", Icono: ScrollText }] : [])];
   const cargando = productos.isPending || pedidos.isPending;
@@ -47,7 +49,7 @@ export function PanelOperaciones() {
       <div className="acciones"><button aria-label="Actualizar datos" onClick={() => { void cliente.invalidateQueries(); }}><RefreshCw size={18} /></button>
         <Button variant="outline" disabled={salir.isPending} onClick={() => salir.mutate()}><LogOut size={16} /> Salir</Button></div>
     </header>
-      <div className="aviso">Implementación en curso: verificación facial, confirmación de inspección, medición y despacho pendientes. Los pedidos pueden crearse y prepararse.</div>
+      <div className="aviso">MVP local · Una caja por pedido. Reconocimiento y medición requieren modelos y dispositivos reales; valide las medidas con cinta antes de utilizarlas.</div>
       {salir.error && <p className="error" role="alert">{salir.error.message}</p>}
       {error && <p className="error" role="alert">{error.message}</p>}
       {cargando && <p role="status">Cargando registros de la organización…</p>}
@@ -65,6 +67,7 @@ export function PanelOperaciones() {
       {!cargando && !error && seccion === "Pedidos" && <PanelPedidos pedidos={pedidos.data ?? []} productos={productos.data ?? []} usuario={yo.data} />}
       {!cargando && !error && seccion === "Catálogo" && <PanelCatalogo productos={productos.data ?? []} administrador={admin} />}
       {!cargando && !error && seccion === "Estación" && <PanelEstacion pedidos={pedidos.data ?? []} usuario={yo.data} />}
+      {!cargando && !error && seccion === "Logística" && <PanelLogistica pedidos={pedidos.data ?? []} usuario={yo.data} />}
       {admin && seccion === "Personal" && <PanelUsuarios />}
       {admin && seccion === "Auditoría" && <PanelAuditoria />}
     </main>
