@@ -1,61 +1,181 @@
 "use client";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, json } from "@/servicios/api";
-import type { Auditoria, Usuario } from "@/tipos/operaciones";
+import type { Auditoria } from "@/tipos/operaciones";
+
+type UsuarioLista = { id: string; nombre: string; email: string; rol: string; enrolado: boolean };
 
 export function PanelUsuarios() {
   const cliente = useQueryClient();
-  const usuarios = useQuery({ queryKey: ["usuarios"], queryFn: () => api<Usuario[]>("/usuarios") });
-  const crear = useMutation({ mutationFn: (datos: unknown) => api("/usuarios", json("POST", datos)),
-    onSuccess: () => { void cliente.invalidateQueries({ queryKey: ["usuarios"] }); void cliente.invalidateQueries({ queryKey: ["operadores"] }); } });
-  const rostro = useMutation({ mutationFn: async (formulario: HTMLFormElement) => {
-    const datos = new FormData(formulario); const foto = datos.get("foto") as File;
-    if (foto.size > 2_000_000) throw new Error("Utilice una foto JPEG de hasta 2 MB.");
-    const contenido = await new Promise<string>((resolve, reject) => {
-      const lector = new FileReader(); lector.onload = () => resolve(String(lector.result).split(",")[1]);
-      lector.onerror = () => reject(new Error("No se pudo leer la fotografía.")); lector.readAsDataURL(foto);
-    });
-    return api(`/rostro/enrolar/${datos.get("usuarioId")}`, json("POST", { fotoBase64: contenido, consentimiento: datos.get("consentimiento") === "on" }));
-  } });
+  const [edicion, editar] = useState<UsuarioLista | null>(null);
+  const usuarios = useQuery({ queryKey: ["usuarios"], queryFn: () => api<UsuarioLista[]>("/usuarios") });
+
+  const guardar = useMutation({
+    mutationFn: (datos: { nombre: string; correo: string; rol: string; clave?: string }) =>
+      edicion
+        ? api(`/usuarios/${edicion.id}`, json("PUT", { ...datos, clave: datos.clave || null }))
+        : api("/usuarios", json("POST", datos)),
+    onSuccess: () => {
+      editar(null);
+      void cliente.invalidateQueries({ queryKey: ["usuarios"] });
+      void cliente.invalidateQueries({ queryKey: ["operadores"] });
+      void cliente.invalidateQueries({ queryKey: ["repartidores"] });
+    },
+  });
+
+  const eliminar = useMutation({
+    mutationFn: (id: string) => api(`/usuarios/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void cliente.invalidateQueries({ queryKey: ["usuarios"] });
+      void cliente.invalidateQueries({ queryKey: ["operadores"] });
+      void cliente.invalidateQueries({ queryKey: ["repartidores"] });
+    },
+  });
+
+  const rostro = useMutation({
+    mutationFn: async (formulario: HTMLFormElement) => {
+      const datos = new FormData(formulario); const foto = datos.get("foto") as File;
+      if (foto.size > 2_000_000) throw new Error("Utilice una foto JPEG de hasta 2 MB.");
+      const contenido = await new Promise<string>((resolve, reject) => {
+        const lector = new FileReader(); lector.onload = () => resolve(String(lector.result).split(",")[1]);
+        lector.onerror = () => reject(new Error("No se pudo leer la fotografía.")); lector.readAsDataURL(foto);
+      });
+      return api(`/rostro/enrolar/${datos.get("usuarioId")}`, json("POST", { fotoBase64: contenido, consentimiento: datos.get("consentimiento") === "on" }));
+    },
+    onSuccess: () => { void cliente.invalidateQueries({ queryKey: ["usuarios"] }); },
+  });
+
   return <>
-    <section className="tarjeta"><h2>Alta controlada de personal</h2>
-      <form className="formulario" onSubmit={async e => {
-        e.preventDefault(); const formulario = e.currentTarget;
-        try { await crear.mutateAsync(Object.fromEntries(new FormData(formulario))); formulario.reset(); } catch { /* Error visible debajo. */ }
+    <section className="tarjeta">
+      <h2>{edicion ? `Editar cuenta · ${edicion.nombre}` : "Crear cuenta de personal"}</h2>
+      <form key={edicion?.id ?? String(guardar.isSuccess)} className="formulario" onSubmit={async e => {
+        e.preventDefault();
+        const formulario = e.currentTarget;
+        const fd = new FormData(formulario);
+        const clave = String(fd.get("clave") ?? "").trim();
+        try {
+          await guardar.mutateAsync({
+            nombre: String(fd.get("nombre") ?? ""),
+            correo: String(fd.get("correo") ?? ""),
+            rol: String(fd.get("rol") ?? "operario"),
+            ...(clave ? { clave } : {}),
+          });
+          formulario.reset();
+        } catch { /* Error visible debajo. */ }
       }}>
-        <label>Nombre<input name="nombre" required maxLength={160} /></label>
-        <label>Correo<input name="correo" type="email" required autoComplete="off" /></label>
-        <label>Contraseña inicial<input name="clave" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
-        <label>Rol<select name="rol"><option value="operario">Operario</option><option value="repartidor">Repartidor</option><option value="administrador">Administrador</option></select></label>
-        <div className="ancho"><button className="primario" disabled={crear.isPending}>Crear cuenta</button></div>
-      </form>{crear.error && <p className="error" role="alert">{crear.error.message}</p>}
-      {crear.isSuccess && <p role="status">Cuenta creada.</p>}
+        <label>Nombre completo
+          <input name="nombre" required maxLength={160} placeholder="Ej. Carlos Mendoza" defaultValue={edicion?.nombre ?? ""} />
+        </label>
+        <label>Correo electrónico
+          <input name="correo" type="email" required autoComplete="off" placeholder="carlos@cargoproof.local" defaultValue={edicion?.email ?? ""} />
+        </label>
+        <label>{edicion ? "Nueva contraseña (opcional, mín. 12 caracteres)" : "Contraseña inicial (mín. 12 caracteres)"}
+          <input name="clave" type="password" required={!edicion} minLength={12} maxLength={128} autoComplete="new-password"
+            placeholder={edicion ? "Déjelo vacío para mantener la actual" : "Mín. 12 caracteres, mayúscula, número y símbolo"} />
+        </label>
+        <label>Rol asignado
+          <select name="rol" defaultValue={edicion?.rol ?? "operario"}>
+            <option value="operario">Operario (inspección y medición)</option>
+            <option value="repartidor">Repartidor (GPS y entrega)</option>
+            <option value="administrador">Administrador (control total)</option>
+          </select>
+        </label>
+        <div className="acciones ancho">
+          <button className="primario" disabled={guardar.isPending}>
+            {guardar.isPending ? "Guardando…" : edicion ? "Guardar cambios" : "Crear cuenta"}
+          </button>
+          {edicion && <button type="button" onClick={() => { editar(null); guardar.reset(); }}>Cancelar edición</button>}
+        </div>
+      </form>
+      {guardar.error && <p className="error" role="alert">{guardar.error.message}</p>}
+      {guardar.isSuccess && <p className="exito" role="status">Personal actualizado correctamente.</p>}
     </section>
-    <section className="tarjeta"><h2>Personal</h2>{usuarios.isPending && <p>Cargando personal…</p>}
+
+    <section className="tarjeta">
+      <h2>Personal registrado ({usuarios.data?.length ?? 0})</h2>
+      {usuarios.isPending && <p className="secundario">Cargando personal…</p>}
       {usuarios.error && <p className="error" role="alert">{usuarios.error.message}</p>}
-      <ul>{usuarios.data?.map(u => <li key={u.id}>{u.nombre} · {u.email}</li>)}</ul>
+      {eliminar.error && <p className="error" role="alert">{eliminar.error.message}</p>}
+      {!!usuarios.data?.length && (
+        <div className="tabla">
+          <table>
+            <thead>
+              <tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Rostro</th><th>Acciones</th></tr>
+            </thead>
+            <tbody>
+              {usuarios.data.map(u => (
+                <tr key={u.id}>
+                  <td><strong>{u.nombre}</strong></td>
+                  <td className="dato">{u.email}</td>
+                  <td><span className={u.rol === "administrador" ? "etiqueta info-pill" : "etiqueta neutro-pill"}>{u.rol}</span></td>
+                  <td><span className={u.enrolado ? "etiqueta" : "etiqueta aviso-pill"}>{u.enrolado ? "Enrolado" : "Sin enrolar"}</span></td>
+                  <td>
+                    <div className="acciones">
+                      <button onClick={() => { editar(u); guardar.reset(); eliminar.reset(); }}>Editar</button>
+                      <button className="peligro" disabled={eliminar.isPending} onClick={() => {
+                        if (window.confirm(`¿Eliminar la cuenta de ${u.nombre} (${u.email})?`)) eliminar.mutate(u.id);
+                      }}>Eliminar</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
-    <section className="tarjeta"><h2>Enrolamiento facial presencial</h2>
-      <p>Compruebe la identidad de la persona presente y su consentimiento. Referencia cifrada hasta 90 días o revocación; sin prueba de vida, solo para uso supervisado.</p>
+
+    <section className="tarjeta">
+      <h2>Enrolamiento facial presencial</h2>
+      <p className="secundario">Compruebe la identidad de la persona presente y su consentimiento. La referencia cifrada dura 90 días o hasta revocación.</p>
       <form className="formulario" onSubmit={e => { e.preventDefault(); rostro.mutate(e.currentTarget); }}>
-        <label>Persona<select name="usuarioId" required><option value="">Seleccionar</option>{usuarios.data?.map(u => <option value={u.id} key={u.id}>{u.nombre}</option>)}</select></label>
-        <label>Fotografía actual<input name="foto" type="file" accept="image/jpeg" capture="user" required /></label>
-        <label className="check ancho"><input type="checkbox" name="consentimiento" required />La persona está presente y acepta el uso y la retención indicados.</label>
-        <button disabled={rostro.isPending}>Registrar referencia facial</button>
-      </form>{rostro.error && <p className="error" role="alert">{rostro.error.message}</p>}{rostro.isSuccess && <p role="status">Referencia registrada.</p>}
+        <label>Persona
+          <select name="usuarioId" required>
+            <option value="">Seleccionar trabajador</option>
+            {usuarios.data?.map(u => <option value={u.id} key={u.id}>{u.nombre} ({u.rol})</option>)}
+          </select>
+        </label>
+        <label>Fotografía actual (JPEG, máx. 2 MB)
+          <input name="foto" type="file" accept="image/jpeg" capture="user" required />
+        </label>
+        <label className="check ancho">
+          <input type="checkbox" name="consentimiento" required />
+          La persona está presente y acepta el uso y la retención indicados.
+        </label>
+        <div><button className="primario" disabled={rostro.isPending}>Registrar referencia facial</button></div>
+      </form>
+      {rostro.error && <p className="error" role="alert">{rostro.error.message}</p>}
+      {rostro.isSuccess && <p className="exito" role="status">Referencia facial registrada.</p>}
     </section>
   </>;
 }
 
 export function PanelAuditoria() {
   const consulta = useQuery({ queryKey: ["auditoria"], queryFn: () => api<Auditoria[]>("/auditoria") });
-  return <section className="tarjeta"><h2>Últimos 200 registros</h2>
-    {consulta.isPending && <p>Cargando auditoría…</p>}
-    {consulta.error && <p className="error" role="alert">{consulta.error.message}</p>}
-    {consulta.data?.length === 0 && <p className="vacio">Todavía no hay acciones registradas.</p>}
-    {!!consulta.data?.length && <div className="tabla"><table><thead><tr><th>Fecha</th><th>Acción</th><th>Usuario</th><th>Entidad</th></tr></thead>
-      <tbody>{consulta.data.map(a => <tr key={a.id}><td>{new Date(a.instanteUtc).toLocaleString("es-PE")}</td>
-        <td>{a.accion}</td><td>{a.usuarioId}</td><td>{a.entidadId}</td></tr>)}</tbody>
-    </table></div>}
-  </section>;
+  return (
+    <section className="tarjeta">
+      <h2>Registro de auditoría (últimos 200 eventos)</h2>
+      {consulta.isPending && <p className="secundario">Cargando auditoría…</p>}
+      {consulta.error && <p className="error" role="alert">{consulta.error.message}</p>}
+      {consulta.data?.length === 0 && <p className="vacio">Todavía no hay acciones registradas.</p>}
+      {!!consulta.data?.length && (
+        <div className="tabla">
+          <table>
+            <thead><tr><th>Fecha</th><th>Acción</th><th>Usuario</th><th>Entidad</th></tr></thead>
+            <tbody>
+              {consulta.data.map(a => (
+                <tr key={a.id}>
+                  <td className="dato">{new Date(a.instanteUtc).toLocaleString("es-PE")}</td>
+                  <td><span className="etiqueta neutro-pill">{a.accion}</span></td>
+                  <td className="dato">{a.usuarioId.slice(0, 8)}…</td>
+                  <td className="dato">{a.entidadId.slice(0, 8)}…</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
 }
