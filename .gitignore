@@ -18,3 +18,6 @@ datos_privados/
 aprendizaje/modelos/*
 aprendizaje/datos/*
 !**/.gitkeep
+.agents/
+skills-lock.json
+videos/
