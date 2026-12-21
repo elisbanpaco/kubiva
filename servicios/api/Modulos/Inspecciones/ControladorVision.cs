@@ -16,7 +16,8 @@ public sealed record IniciarEstacion(Guid PedidoId, [Required, MinLength(4), Max
 public sealed record ConfirmarEstacion(Guid PedidoId, bool ContenidoVisible);
 
 [ApiController, Authorize(Roles = "administrador,operario"), Route("api/vision")]
-public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactory clientes, IConfiguration configuracion) : ControllerBase
+public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactory clientes, IConfiguration configuracion,
+    EstadoOperacion estado, BusEventosOperacion eventos) : ControllerBase
 {
     [HttpGet("estado")]
     public Task<IActionResult> Estado(CancellationToken ct) => Solicitar(HttpMethod.Get, "estado", null, ct);
@@ -30,6 +31,8 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
     [HttpPost("iniciar")]
     public async Task<IActionResult> Iniciar(IniciarEstacion entrada, CancellationToken ct)
     {
+        if (estado.EstaPausado(datos.OrganizacionActual))
+            return Conflict("Operación en pausa (receso). Reanúdela desde el panel para iniciar la detección.");
         if (entrada.Roi.Any(x => !double.IsFinite(x) || x < 0 || x > 1)
             || entrada.Roi[2] <= entrada.Roi[0] || entrada.Roi[3] <= entrada.Roi[1])
             return BadRequest("Región normalizada no válida.");
@@ -40,7 +43,8 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
         if (entrada.Modo == "inspeccion" && pedido.Estado != EstadoPedido.EnPreparacion
             || entrada.Modo == "carga" && pedido.Estado != EstadoPedido.Medido)
             return Conflict("La inspección requiere preparación; la carga requiere un pedido medido.");
-        if (pedido.OperadorId != datos.UsuarioActual) return Conflict("La cuenta debe ser el responsable seleccionado del pedido.");
+        if (pedido.OperadorId != datos.UsuarioActual && !User.IsInRole("administrador"))
+            return Conflict("La cuenta debe ser el responsable seleccionado del pedido o administrador.");
         var resultado = await Solicitar(HttpMethod.Post, "camara/iniciar", new
         {
             entrada.PedidoId, operadorId = datos.UsuarioActual, organizacionId = datos.OrganizacionActual,
@@ -57,10 +61,12 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
     [HttpPost("confirmar")]
     public async Task<IActionResult> Confirmar(ConfirmarEstacion entrada, CancellationToken ct)
     {
+        if (estado.EstaPausado(datos.OrganizacionActual))
+            return Conflict("Operación en pausa (receso). Reanúdela para registrar evidencias.");
         var pedido = await datos.Pedidos.Include(x => x.Lineas).ThenInclude(x => x.Producto)
             .SingleOrDefaultAsync(x => x.Id == entrada.PedidoId, ct);
         if (pedido is null) return NotFound();
-        if (pedido.OperadorId != datos.UsuarioActual) return Forbid();
+        if (pedido.OperadorId != datos.UsuarioActual && !User.IsInRole("administrador")) return Forbid();
         if (pedido.Estado is not (EstadoPedido.EnPreparacion or EstadoPedido.Medido)) return Conflict("Estado no válido para confirmar la estación.");
         var respuesta = await Solicitar(HttpMethod.Get, "evidencia", null, ct);
         if (respuesta is not ContentResult { StatusCode: 200 } contenido) return respuesta;
@@ -108,6 +114,9 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
         pedido.Version = Guid.NewGuid(); op!.Version = Guid.NewGuid();
         datos.Auditar(carga ? "paquete.cargado" : "inspeccion.registrada", pedido.Id);
         await datos.SaveChangesAsync(ct);
+        if (!carga && pedido.Estado == EstadoPedido.Verificado)
+            eventos.Publicar(datos.OrganizacionActual,
+                new EventoOperacion("pedido_verificado", pedido.Id.ToString(), pedido.Referencia, pedido.OperadorId, null));
         return Ok(new { pedido.Id, pedido.Estado, mensaje = carga ? "Carga registrada." :
             pedido.Estado == EstadoPedido.Verificado ? "Pedido verificado con evidencia." : "Discrepancia guardada; corrija el contenido y repita." });
     }

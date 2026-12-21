@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Threading.Channels;
 using CargoProof.Api.Datos;
 using CargoProof.Api.Modulos.Pedidos;
 using CargoProof.Api.TiempoReal;
@@ -8,9 +11,130 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CargoProof.Api.Modulos.Logistica;
 
-[ApiController, Authorize, Route("api/logistica")]
-public sealed class ControladorLogistica(ContextoBaseDatos datos, IHubContext<HubOperaciones> hub) : ControllerBase
+public sealed class EstadoOperacion
 {
+    private readonly ConcurrentDictionary<Guid, bool> _pausado = new();
+    public bool EstaPausado(Guid organizacionId) => _pausado.GetValueOrDefault(organizacionId, false);
+    public void Definir(Guid organizacionId, bool pausado) => _pausado[organizacionId] = pausado;
+}
+
+public sealed record EventoOperacion(string Tipo, string? PedidoId, string? Referencia, string? OperadorId, bool? Pausado);
+
+public sealed class BusEventosOperacion
+{
+    private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<Guid, Channel<EventoOperacion>>> _suscriptores = new();
+
+    public (Guid Id, ChannelReader<EventoOperacion> Lector) Suscribir(Guid orgId)
+    {
+        var id = Guid.NewGuid();
+        var canal = Channel.CreateBounded<EventoOperacion>(new BoundedChannelOptions(32)
+        { FullMode = BoundedChannelFullMode.DropOldest });
+        _suscriptores.GetOrAdd(orgId, _ => new())[id] = canal;
+        return (id, canal.Reader);
+    }
+
+    public void Desuscribir(Guid orgId, Guid id)
+    {
+        if (_suscriptores.TryGetValue(orgId, out var mapa) && mapa.TryRemove(id, out var canal))
+            canal.Writer.TryComplete();
+    }
+
+    public void Publicar(Guid orgId, EventoOperacion evento)
+    {
+        if (_suscriptores.TryGetValue(orgId, out var mapa))
+            foreach (var canal in mapa.Values) canal.Writer.TryWrite(evento);
+    }
+}
+
+public sealed record PuntoTracking(Guid Id, double Latitud, double Longitud, double PrecisionM, DateTimeOffset InstanteUtc);
+
+public sealed class RegistroTrackingTrabajador
+{
+    private readonly ConcurrentDictionary<(Guid OrgId, string UsuarioId), List<PuntoTracking>> _puntos = new();
+
+    public int Agregar(Guid orgId, string usuarioId, IEnumerable<PuntoTracking> lote)
+    {
+        var lista = _puntos.GetOrAdd((orgId, usuarioId), _ => []);
+        var agregados = 0;
+        lock (lista)
+        {
+            var existentes = lista.Select(x => x.Id).ToHashSet();
+            foreach (var p in lote)
+            {
+                if (!double.IsFinite(p.Latitud) || !double.IsFinite(p.Longitud) || p.Latitud is < -90 or > 90 || p.Longitud is < -180 or > 180)
+                    continue;
+                if (existentes.Add(p.Id)) { lista.Add(p); agregados++; }
+            }
+            if (lista.Count > 2000) lista.RemoveRange(0, lista.Count - 2000);
+        }
+        return agregados;
+    }
+
+    public List<PuntoTracking> Listar(Guid orgId, string usuarioId)
+    {
+        if (!_puntos.TryGetValue((orgId, usuarioId), out var lista)) return [];
+        lock (lista) return lista.OrderBy(x => x.InstanteUtc).ToList();
+    }
+}
+
+public sealed record CambioPausa(bool Pausado);
+
+[ApiController, Authorize, Route("api/logistica")]
+public sealed class ControladorLogistica(ContextoBaseDatos datos, IHubContext<HubOperaciones> hub,
+    EstadoOperacion estado, BusEventosOperacion eventos, RegistroTrackingTrabajador tracking) : ControllerBase
+{
+    private static readonly JsonSerializerOptions JsonOpciones = new(JsonSerializerDefaults.Web);
+
+    [HttpGet("pausa")]
+    public IActionResult ObtenerPausa() => Ok(new { pausado = estado.EstaPausado(datos.OrganizacionActual) });
+
+    [HttpPost("pausa"), Authorize(Roles = "administrador")]
+    public async Task<IActionResult> CambiarPausa(CambioPausa entrada, CancellationToken ct)
+    {
+        estado.Definir(datos.OrganizacionActual, entrada.Pausado);
+        datos.Auditar(entrada.Pausado ? "operacion.pausada" : "operacion.reanudada", datos.OrganizacionActual);
+        await datos.SaveChangesAsync(ct);
+        eventos.Publicar(datos.OrganizacionActual, new EventoOperacion("pausa_actualizada", null, null, null, entrada.Pausado));
+        return Ok(new { pausado = entrada.Pausado });
+    }
+
+    [HttpGet("eventos")]
+    public async Task Eventos(CancellationToken ct)
+    {
+        Response.Headers.ContentType = "text/event-stream";
+        Response.Headers.CacheControl = "no-cache";
+        Response.Headers["X-Accel-Buffering"] = "no";
+        var orgId = datos.OrganizacionActual;
+        var (id, lector) = eventos.Suscribir(orgId);
+        try
+        {
+            var inicial = JsonSerializer.Serialize(new EventoOperacion("conectado", null, null, null, estado.EstaPausado(orgId)), JsonOpciones);
+            await Response.WriteAsync($"data: {inicial}\n\n", ct);
+            await Response.Body.FlushAsync(ct);
+            await foreach (var ev in lector.ReadAllAsync(ct))
+            {
+                var payload = JsonSerializer.Serialize(ev, JsonOpciones);
+                await Response.WriteAsync($"data: {payload}\n\n", ct);
+                await Response.Body.FlushAsync(ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally { eventos.Desuscribir(orgId, id); }
+    }
+
+    [HttpPost("tracking")]
+    public IActionResult RegistrarTracking(PuntoTracking[] lote)
+    {
+        if (estado.EstaPausado(datos.OrganizacionActual)) return Ok(new { aceptadas = 0, pausado = true });
+        if (lote.Length > 100) return BadRequest("Máximo 100 puntos por lote.");
+        var aceptadas = tracking.Agregar(datos.OrganizacionActual, datos.UsuarioActual, lote);
+        return Ok(new { aceptadas, pausado = false });
+    }
+
+    [HttpGet("tracking/{usuarioId}"), Authorize(Roles = "administrador,operario")]
+    public IActionResult ObtenerTracking(string usuarioId) =>
+        Ok(tracking.Listar(datos.OrganizacionActual, usuarioId));
+
     [HttpGet]
     public async Task<IActionResult> Listar(CancellationToken ct) => Ok(await datos.Operaciones.AsNoTracking().Take(200).ToListAsync(ct));
 
