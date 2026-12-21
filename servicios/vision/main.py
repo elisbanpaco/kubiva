@@ -1,4 +1,6 @@
 import secrets
+import os
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "16000000")
 from contextlib import asynccontextmanager
 from typing import Annotated
 from uuid import UUID
@@ -9,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from configuracion import Configuracion
 from motor_inspeccion import MotorInspeccion
+from rostro import Rostro
 
 
 @asynccontextmanager
@@ -16,6 +19,7 @@ async def ciclo_vida(app: FastAPI):
     configuracion = Configuracion.desde_entorno()
     app.state.configuracion = configuracion
     app.state.motor = MotorInspeccion(configuracion)
+    app.state.rostro = Rostro()
     yield
     app.state.motor.detener()
 
@@ -36,6 +40,9 @@ class IniciarCamara(BaseModel):
     operadorId: str = Field(min_length=1, max_length=100)
     organizacionId: UUID
     roi: list[float] = Field(default_factory=lambda: [0., 0., 1., 1.], min_length=4, max_length=4)
+    modo: str = Field(default="inspeccion", pattern="^(inspeccion|carga)$")
+    claseCarga: str = Field(default="", max_length=80)
+    linea: float = Field(default=.5, ge=.1, le=.9)
 
     @model_validator(mode="after")
     def validar(self):
@@ -56,6 +63,19 @@ def verificar_organizacion(organizacion: Annotated[UUID, Header(alias="X-Organiz
 privado = [Depends(autorizar), Depends(verificar_organizacion)]
 
 
+class SolicitudRostro(BaseModel):
+    fotoBase64: str = Field(min_length=10, max_length=2_700_000)
+    referencia: list[float] | None = Field(default=None, min_length=128, max_length=128)
+
+
+@app.post("/rostro", dependencies=[Depends(autorizar)])
+def rostro(entrada: SolicitudRostro):
+    try:
+        return app.state.rostro.extraer(entrada.fotoBase64, entrada.referencia)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
 @app.get("/salud")
 def salud():
     return {"servicio": "CargoProof visión", "estado": "activo"}
@@ -74,8 +94,12 @@ def iniciar(entrada: IniciarCamara, organizacion: Annotated[str, Depends(verific
     if str(entrada.organizacionId) != organizacion:
         raise HTTPException(403, "Organización del comando no coincide.")
     try:
+        if entrada.modo == "carga" and (app.state.motor.detector is None
+                or entrada.claseCarga not in app.state.motor.detector.modelo.clases):
+            raise ValueError("El modelo debe reconocer la clase de caja seleccionada.")
         return app.state.motor.iniciar(entrada.roi, {"pedidoId": str(entrada.pedidoId),
-            "operadorId": entrada.operadorId, "organizacionId": organizacion})
+            "operadorId": entrada.operadorId, "organizacionId": organizacion,
+            "modo": entrada.modo, "claseCarga": entrada.claseCarga, "linea": entrada.linea})
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
 
@@ -101,5 +125,13 @@ def fotograma(organizacion: Annotated[str, Depends(verificar_organizacion)]):
 def observacion(organizacion: Annotated[str, Depends(verificar_organizacion)]):
     try:
         return app.state.motor.observacion(organizacion)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.get("/evidencia", dependencies=privado)
+def evidencia(organizacion: Annotated[str, Depends(verificar_organizacion)]):
+    try:
+        return app.state.motor.evidencia(organizacion)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error

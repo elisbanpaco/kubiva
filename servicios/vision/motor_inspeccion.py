@@ -3,11 +3,13 @@ from time import monotonic
 from uuid import uuid4
 
 import cv2
+import base64
 
 from captura.fuente_camara import FuenteCamara
 from configuracion import Configuracion
 from deteccion.detector_objetos import DetectorObjetos
 from deteccion.escena_estable import EscenaEstable
+from deteccion.cruce_linea import CruceLinea
 
 
 class MotorInspeccion:
@@ -27,6 +29,7 @@ class MotorInspeccion:
         self.contexto = None
         self.roi = [0., 0., 1., 1.]
         self.resultado = None
+        self.imagen_resultado = None
         self.error = None
 
     def iniciar(self, roi: list[float], contexto: dict):
@@ -39,6 +42,7 @@ class MotorInspeccion:
                 self.contexto = contexto
                 self.roi = list(roi)
                 self.resultado = None
+                self.imagen_resultado = None
                 self.error = None
                 self.camara.iniciar()
             self.parar.clear()
@@ -101,9 +105,17 @@ class MotorInspeccion:
             raise ValueError("No se pudo codificar la previsualización dentro del límite.")
         return jpg.tobytes()
 
+    def evidencia(self, organizacion_id: str):
+        with self.datos:
+            self._verificar_organizacion(organizacion_id)
+            if self.resultado is None or monotonic() - self.resultado[1] > 2 or self.imagen_resultado is None:
+                raise ValueError("No hay evidencia reciente. Mantenga la escena visible.")
+            return {"observacion": self.resultado[0], "fotoBase64": base64.b64encode(self.imagen_resultado).decode("ascii")}
+
     def _inferir(self):
         secuencia = -1
         escena = EscenaEstable()
+        cruce = CruceLinea(self.contexto.get("linea", .5))
         while not self.parar.is_set():
             inicio = monotonic()
             ultimo = self.camara.obtener(secuencia, espera=1)
@@ -118,6 +130,8 @@ class MotorInspeccion:
                 try:
                     detecciones = self.detector.detectar(imagen)
                     resultado = escena.observar(secuencia, reloj, detecciones, self.roi)
+                    if self.contexto.get("modo") == "carga":
+                        resultado.update(cruce.observar(resultado["detecciones"], self.contexto["claseCarga"], reloj))
                     duracion = monotonic() - inicio
                     # Un procesamiento atrasado nunca se publica como escena estable actual.
                     if monotonic() - reloj > 2:
@@ -128,6 +142,12 @@ class MotorInspeccion:
                         "secuencia": secuencia, "instanteUtc": instante, "esDemo": self.configuracion.es_demo,
                         "versionModelo": self.detector.modelo.version, "inferenciaMs": round(duracion * 1000, 1)})
                     with self.datos:
+                        escala = min(1., 960 / imagen.shape[1], 720 / imagen.shape[0])
+                        evidencia = cv2.resize(imagen, (int(imagen.shape[1] * escala), int(imagen.shape[0] * escala)))
+                        correcto, jpg = cv2.imencode(".jpg", evidencia, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                        if not correcto or jpg.nbytes > 1_000_000:
+                            raise ValueError("No se pudo preparar evidencia.")
+                        self.imagen_resultado = jpg.tobytes()
                         self.resultado = resultado, reloj
                 except Exception:
                     with self.datos:
