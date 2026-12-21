@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, json } from "@/servicios/api";
 import type { Pedido, Usuario } from "@/tipos/operaciones";
@@ -18,96 +18,354 @@ type Observacion = {
   neto?: number; bloqueado?: boolean;
 };
 
+const ROI_DEFECTO = [0.15, 0.12, 0.85, 0.88];
+const CLAVE_ROI = "cargoproof.estacion.roi";
+
+function leerRoiGuardado(): number[] {
+  if (typeof window === "undefined") return ROI_DEFECTO;
+  try {
+    const raw = window.localStorage.getItem(CLAVE_ROI);
+    if (!raw) return ROI_DEFECTO;
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr) && arr.length === 4 && arr.every(v => typeof v === "number" && v >= 0 && v <= 1)
+        && arr[2] - arr[0] >= 0.1 && arr[3] - arr[1] >= 0.1) return arr;
+  } catch { /* Usar valor por defecto */ }
+  return ROI_DEFECTO;
+}
+
 export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario: Usuario }) {
   const cliente = useQueryClient();
+  const esAdmin = usuario.roles.includes("administrador");
   const [pedidoId, elegir] = useState("");
-  const [roi, cambiarRoi] = useState([0, 0, 1, 1]);
+  const [roi, cambiarRoi] = useState<number[]>(ROI_DEFECTO);
+  const [calibrando, activarCalibracion] = useState(false);
+  const [arrastre, fijarArrastre] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [falloImagen, imagenFallo] = useState(false);
   const [modo, cambiarModo] = useState("inspeccion");
   const [claseCarga, cambiarClase] = useState("");
+  const [autoRegistro, cambiarAutoRegistro] = useState(true);
   const [visible, confirmarVisible] = useState(false);
+  const ultimoAutoConfirmado = useRef<string | null>(null);
+  const marcoRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => { cambiarRoi(leerRoiGuardado()); }, []);
+
+  const guardarRoiLocal = (nuevo: number[]) => {
+    const limpio = nuevo.map(v => Math.round(Math.max(0, Math.min(1, v)) * 100) / 100);
+    cambiarRoi(limpio);
+    try { window.localStorage.setItem(CLAVE_ROI, JSON.stringify(limpio)); } catch { /* Ignorar */ }
+    return limpio;
+  };
+
   const estado = useQuery({ queryKey: ["estacion"], queryFn: () => api<EstadoEstacion>("/vision/estado"), refetchInterval: 2000 });
-  const observacion = useQuery({ queryKey: ["observacion", estado.data?.sesionId],
+  const observacion = useQuery({
+    queryKey: ["observacion", estado.data?.sesionId],
     queryFn: () => api<Observacion>("/vision/observacion"),
-    enabled: !!estado.data?.camara.activa && !!estado.data.modelo, refetchInterval: 1000 });
-  const confirmar = useMutation({ mutationFn: () => api<{ mensaje: string }>("/vision/confirmar", json("POST", {
-    pedidoId: estado.data?.contexto?.pedidoId, contenidoVisible: visible })),
-    onSuccess: () => { void cliente.invalidateQueries({ queryKey: ["pedidos"] }); void cliente.invalidateQueries({ queryKey: ["logistica"] }); } });
-  const accion = useMutation({ mutationFn: (iniciar: boolean) => iniciar ? api("/vision/iniciar", json("POST", { pedidoId, roi, modo, claseCarga }))
-    : api("/vision/detener", json("POST", {})), onMutate: () => { confirmarVisible(false); confirmar.reset(); }, onSuccess: () => {
-      cliente.removeQueries({ queryKey: ["observacion"] }); void cliente.invalidateQueries({ queryKey: ["estacion"] });
-    } });
-  const disponibles = pedidos.filter(p => p.estado === (modo === "carga" ? "Medido" : "EnPreparacion") && p.operadorId === usuario.id);
-  const actual = pedidos.find(p => p.id === estado.data?.contexto?.pedidoId);
+    enabled: !!estado.data?.camara.activa && !!estado.data.modelo,
+    refetchInterval: 800,
+  });
+  const confirmar = useMutation({
+    mutationFn: (contenidoVisible: boolean) => api<{ mensaje: string; estado?: string }>("/vision/confirmar", json("POST", {
+      pedidoId: estado.data?.contexto?.pedidoId, contenidoVisible,
+    })),
+    onSuccess: () => { void cliente.invalidateQueries({ queryKey: ["pedidos"] }); void cliente.invalidateQueries({ queryKey: ["logistica"] }); },
+  });
+  const accion = useMutation({
+    mutationFn: async (op: { tipo: "iniciar" | "detener" | "recalibrar"; nuevoRoi?: number[] }) => {
+      if (op.tipo === "detener") return api("/vision/detener", json("POST", {}));
+      if (op.tipo === "recalibrar") {
+        const idActivo = estado.data?.contexto?.pedidoId ?? pedidoId;
+        const modoActivo = estado.data?.contexto?.modo ?? modo;
+        await api("/vision/detener", json("POST", {}));
+        return api("/vision/iniciar", json("POST", { pedidoId: idActivo, roi: op.nuevoRoi ?? roi, modo: modoActivo, claseCarga }));
+      }
+      return api("/vision/iniciar", json("POST", { pedidoId, roi: op.nuevoRoi ?? roi, modo, claseCarga }));
+    },
+    onMutate: () => { confirmarVisible(false); confirmar.reset(); ultimoAutoConfirmado.current = null; },
+    onSuccess: () => { cliente.removeQueries({ queryKey: ["observacion"] }); void cliente.invalidateQueries({ queryKey: ["estacion"] }); },
+  });
+
+  const disponibles = pedidos.filter(p =>
+    p.estado === (modo === "carga" ? "Medido" : "EnPreparacion") && (esAdmin || p.operadorId === usuario.id));
+  const actual = pedidos.find(p => p.id === (estado.data?.contexto?.pedidoId ?? pedidoId));
   const dato = observacion.data;
   const modoActual = estado.data?.contexto?.modo ?? modo;
   const reciente = !!dato && Date.now() - Date.parse(dato.instanteUtc) < 2500;
+
   const esperados: Record<string, number> = {};
   for (const linea of actual?.lineas ?? []) {
     const clase = linea.producto.claseReconocible;
     if (clase) esperados[clase] = (esperados[clase] ?? 0) + linea.cantidadEsperada;
   }
   const clases = Array.from(new Set([...Object.keys(esperados), ...Object.keys(dato?.cantidades ?? {})]));
+  const clasesNoSoportadas = (actual?.lineas ?? [])
+    .map(l => l.producto.claseReconocible)
+    .filter((c): c is string => Boolean(c && estado.data?.modelo && !estado.data.modelo.clases.includes(c)));
+
+  const todasConClase = Boolean(actual && actual.lineas.every(l => Boolean(l.producto.claseReconocible)));
+  const coincideExacto = Boolean(
+    reciente && dato?.estable && !dato.ambiguo && todasConClase && !clasesNoSoportadas.length &&
+    Object.keys(esperados).length > 0 &&
+    clases.every(c => (esperados[c] ?? 0) === (dato.cantidades[c] ?? 0)),
+  );
+
+  useEffect(() => {
+    if (!autoRegistro || modoActual !== "inspeccion" || !coincideExacto || !actual || actual.estado !== "EnPreparacion") return;
+    if (confirmar.isPending || ultimoAutoConfirmado.current === actual.id) return;
+    ultimoAutoConfirmado.current = actual.id;
+    confirmar.mutate(true);
+  }, [autoRegistro, modoActual, coincideExacto, actual, confirmar]);
+
+  const coordNormalizada = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = marcoRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const roiVisible = arrastre
+    ? [Math.min(arrastre.x0, arrastre.x1), Math.min(arrastre.y0, arrastre.y1), Math.max(arrastre.x0, arrastre.x1), Math.max(arrastre.y0, arrastre.y1)]
+    : (estado.data?.roi ?? roi);
+
   return <>
-    <div className="aviso">Inspeccione productos separados y visibles. Para carga, seleccione una caja por sesión y crúcela de izquierda a derecha; detenga la estación antes de cambiar de pedido.</div>
-    {estado.isPending && <p role="status">Consultando motor de visión…</p>}
+    {estado.isPending && <p role="status">Conectando con el motor de visión…</p>}
     {estado.error && <p className="error" role="alert">{estado.error.message}</p>}
-    <section className="tarjeta"><h2>Estación de inspección</h2>
-      <div className="formulario">
-        <label>Modo<select value={modoActual} disabled={estado.data?.camara.activa} onChange={e => { cambiarModo(e.target.value); elegir(""); confirmar.reset(); }}>
-          <option value="inspeccion">Inspección de productos</option><option value="carga">Cruce de caja para carga</option></select></label>
-        {modo === "carga" && <label>Clase de caja del modelo<select value={claseCarga} disabled={estado.data?.camara.activa} onChange={e => cambiarClase(e.target.value)}>
-          <option value="">Seleccionar clase</option>{estado.data?.modelo?.clases.map(c => <option key={c}>{c}</option>)}</select></label>}
-        <label>Pedido bajo su responsabilidad<select value={pedidoId} onChange={e => elegir(e.target.value)} disabled={estado.data?.camara.activa}>
-          <option value="">Seleccionar pedido en preparación</option>{disponibles.map(p => <option key={p.id} value={p.id}>{p.referencia}{p.esDemo ? " (demo)" : ""}</option>)}
-        </select></label><label>Operador<input readOnly value={usuario.nombre} /></label>
-        <div className="ancho"><small>Región de la caja, coordenadas normalizadas entre 0 y 1.</small><div className="formulario">
-          {["Izquierda", "Arriba", "Derecha", "Abajo"].map((nombre, indice) => <label key={nombre}>{nombre}
-            <input type="number" min={0} max={1} step={0.01} value={roi[indice]} disabled={estado.data?.camara.activa}
-              onChange={e => cambiarRoi(roi.map((v, i) => i === indice ? Number(e.target.value) : v))} /></label>)}
-        </div></div>
-        <div className="acciones ancho"><button className="primario" disabled={!pedidoId || !estado.data || estado.data.camara.activa || accion.isPending}
-          onClick={() => accion.mutate(true)}>Iniciar cámara</button>
-          <button disabled={!estado.data?.sesionId || accion.isPending} onClick={() => accion.mutate(false)}>Detener y liberar estación</button></div>
+
+    <section className="tarjeta" style={{ padding: "1rem 1.2rem", marginBottom: "1rem" }}>
+      <div className="barra-estacion">
+        <label>Modo
+          <select value={modoActual} disabled={estado.data?.camara.activa} onChange={e => { cambiarModo(e.target.value); elegir(""); confirmar.reset(); }}>
+            <option value="inspeccion">Inspección (Paso 2)</option>
+            <option value="carga">Cruce de carga (Paso 5)</option>
+          </select>
+        </label>
+        <label>Pedido {modo === "carga" ? "medido" : "en preparación"}
+          <select value={pedidoId} onChange={e => elegir(e.target.value)} disabled={estado.data?.camara.activa}>
+            <option value="">{disponibles.length ? "Seleccionar pedido…" : "Sin pedidos disponibles"}</option>
+            {disponibles.map(p => <option key={p.id} value={p.id}>{p.referencia} — {p.destinatario}</option>)}
+          </select>
+        </label>
+        <div className="acciones">
+          {!estado.data?.camara.activa ? (
+            <button className="primario" disabled={!pedidoId || !estado.data || accion.isPending} onClick={() => accion.mutate({ tipo: "iniciar" })}>
+              {accion.isPending ? "Iniciando…" : "Iniciar cámara"}
+            </button>
+          ) : (
+            <button className="peligro" disabled={accion.isPending} onClick={() => { activarCalibracion(false); accion.mutate({ tipo: "detener" }); }}>
+              Detener cámara
+            </button>
+          )}
+        </div>
       </div>
+
+      <div className="acciones" style={{ marginTop: ".7rem", justifyContent: "space-between" }}>
+        <div className="acciones">
+          <label className="check" style={{ fontSize: ".84rem" }}>
+            <input type="checkbox" checked={autoRegistro} onChange={e => cambiarAutoRegistro(e.target.checked)} />
+            Auto-verificar al coincidir (dispara trigger al celular)
+          </label>
+          {modo === "carga" && (
+            <select aria-label="Clase de caja" style={{ width: 170, padding: ".4rem .6rem" }}
+              value={claseCarga} disabled={estado.data?.camara.activa} onChange={e => cambiarClase(e.target.value)}>
+              <option value="">Clase de caja…</option>
+              {estado.data?.modelo?.clases.map(c => <option key={c}>{c}</option>)}
+            </select>
+          )}
+        </div>
+        <div className="acciones">
+          {estado.data?.modelo && <span className="etiqueta">{estado.data.modelo.version}</span>}
+          {estado.data?.camara.activa && (
+            <button
+              type="button"
+              className={calibrando ? "primario" : undefined}
+              style={{ padding: ".38rem .7rem", fontSize: ".82rem" }}
+              onClick={() => { activarCalibracion(v => !v); fijarArrastre(null); }}
+            >
+              {calibrando ? "Arrastra sobre el video…" : "Dibujar zona de caja"}
+            </button>
+          )}
+          <button
+            type="button"
+            style={{ padding: ".38rem .65rem", fontSize: ".82rem" }}
+            disabled={accion.isPending}
+            onClick={() => {
+              const limpio = guardarRoiLocal(ROI_DEFECTO);
+              if (estado.data?.camara.activa) accion.mutate({ tipo: "recalibrar", nuevoRoi: limpio });
+            }}
+          >
+            Restablecer zona
+          </button>
+        </div>
+      </div>
+
       {accion.error && <p className="error" role="alert">{accion.error.message}</p>}
       {estado.data?.camara.error && <p className="error" role="alert">{estado.data.camara.error}</p>}
       {estado.data?.error && <p className="error" role="alert">{estado.data.error}</p>}
-      {estado.data?.bloqueoModelo && <p className="aviso">{estado.data.bloqueoModelo}</p>}
-      {estado.data?.esDemo && <p className="aviso">Fuente de demostración: sus imágenes no pueden aprobar una operación real.</p>}
-      {estado.data?.modelo && <p className="secundario">Modelo {estado.data.modelo.version} · {estado.data.modelo.proveedor} · Clases: {estado.data.modelo.clases.join(", ")}</p>}
+      {estado.data?.bloqueoModelo && <p className="aviso" style={{ marginTop: ".6rem", marginBottom: 0 }}>{estado.data.bloqueoModelo}</p>}
     </section>
-    {estado.data?.camara.activa && <section className="tarjeta"><h2>{actual ? `Pedido ${actual.referencia}` : "Previsualización de la cámara"}</h2>
-      <div style={{ position: "relative", maxWidth: 960, background: "#13281f", borderRadius: 8, overflow: "hidden" }}>
-        <img src={`/api/vision/fotograma?secuencia=${estado.data.camara.secuencia}`} alt="Contenido actual de la región de inspección"
-          onError={() => imagenFallo(true)} onLoad={() => imagenFallo(false)} style={{ width: "100%", display: "block" }} />
-        {reciente && dato.detecciones.map((d, i) => <div key={i} style={{ position: "absolute", pointerEvents: "none",
-          left: `${d.caja[0] * 100}%`, top: `${d.caja[1] * 100}%`, width: `${(d.caja[2] - d.caja[0]) * 100}%`,
-          height: `${(d.caja[3] - d.caja[1]) * 100}%`, border: `2px solid ${d.ambiguo ? "#ffb53f" : "#3ce29f"}` }}>
-          <span style={{ background: "#123c30", color: "white", fontSize: 12 }}>{d.clase} · {d.confianza.toFixed(2)}</span>
-        </div>)}
-        <div style={{ position: "absolute", pointerEvents: "none", border: "2px dashed white", left: `${estado.data.roi[0] * 100}%`,
-          top: `${estado.data.roi[1] * 100}%`, width: `${(estado.data.roi[2] - estado.data.roi[0]) * 100}%`, height: `${(estado.data.roi[3] - estado.data.roi[1]) * 100}%` }} />
-        {modoActual === "carga" && <div style={{ position: "absolute", top: 0, bottom: 0, left: "50%", borderLeft: "3px dashed #ffb53f", pointerEvents: "none" }} />}
-      </div>
-      {falloImagen && <p role="status">La cámara todavía no entregó una imagen disponible.</p>}
-      {observacion.error && <p className="aviso">{observacion.error.message}</p>}
-      {modoActual === "carga" && <p>Linea vertical de carga: centro de la imagen · Cruces netos: {dato?.neto ?? 0} {dato?.bloqueado ? "· Sesión bloqueada por ambigüedad; reinicie." : ""}</p>}
-      {dato && <><p><span className="etiqueta">{reciente && dato.estable ? "Escena estable" : "Observación pendiente"}</span>
-        {" "}{dato.observaciones}/5 observaciones · {dato.inferenciaMs} ms de inferencia</p>
-        {dato.motivoPendiente && <p className="aviso">{dato.motivoPendiente}</p>}
-        <div className="tabla"><table><thead><tr><th>Clase</th><th>Esperado</th><th>Observado</th><th>Diferencia</th></tr></thead>
-          <tbody>{clases.map(clase => { const esperado = esperados[clase] ?? 0; const observado = dato.cantidades[clase] ?? 0;
-            return <tr key={clase}><td>{clase}</td><td>{esperado}</td><td>{reciente ? observado : "Desactualizado"}</td>
-              <td>{!reciente ? "Pendiente" : observado === esperado ? "Coincide" : observado < esperado ? `${esperado - observado} faltantes` : `${observado - esperado} sobrantes / inesperados`}</td></tr>; })}</tbody>
-        </table></div></>}
-      {actual?.lineas.some(l => !l.producto.claseReconocible) && <p className="aviso">Hay productos sin clase reconocible. La inspección no puede aprobarse automáticamente.</p>}
-      <p className="secundario">Muestre objetos separados y visibles. El detector puede omitir clases desconocidas y no ve contenido oculto; una clase tampoco distingue SKUs de aspecto idéntico.</p>
-      <label className="check"><input type="checkbox" checked={visible} onChange={e => confirmarVisible(e.target.checked)} />Confirmo que el contenido está separado y visible y corresponde al pedido seleccionado.</label>
-      <button className="primario" disabled={!visible || !reciente || confirmar.isPending || !actual || !["EnPreparacion", "Medido"].includes(actual.estado)}
-        onClick={() => confirmar.mutate()}>{modoActual === "carga" ? "Registrar carga visual" : "Guardar inspección y evidencia"}</button>
-      {confirmar.error && <p className="error" role="alert">{confirmar.error.message}</p>}
-      {confirmar.data && <p role="status">{confirmar.data.mensaje}</p>}
-    </section>}
+
+    <div className="cabina-estacion">
+      <section className="tarjeta">
+        {estado.data?.camara.activa ? (
+          <div
+            ref={marcoRef}
+            className="marco-camara"
+            style={{ cursor: calibrando ? "crosshair" : "default", touchAction: calibrando ? "none" : "auto" }}
+            onPointerDown={e => {
+              if (!calibrando) return;
+              const p = coordNormalizada(e);
+              fijarArrastre({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={e => {
+              if (!calibrando || !arrastre) return;
+              const p = coordNormalizada(e);
+              fijarArrastre({ ...arrastre, x1: p.x, y1: p.y });
+            }}
+            onPointerUp={() => {
+              if (!calibrando || !arrastre) return;
+              const x0 = Math.min(arrastre.x0, arrastre.x1);
+              const y0 = Math.min(arrastre.y0, arrastre.y1);
+              const x1 = Math.max(arrastre.x0, arrastre.x1);
+              const y1 = Math.max(arrastre.y0, arrastre.y1);
+              fijarArrastre(null);
+              activarCalibracion(false);
+              if (x1 - x0 >= 0.12 && y1 - y0 >= 0.12) {
+                const limpio = guardarRoiLocal([x0, y0, x1, y1]);
+                accion.mutate({ tipo: "recalibrar", nuevoRoi: limpio });
+              }
+            }}
+          >
+            <div className="hud-camara">
+              <span className="hud-pill dato">
+                {calibrando ? "Arrastra el mouse para marcar tu caja" : dato ? `${dato.inferenciaMs} ms · ${dato.observaciones}/5` : "Iniciando visión…"}
+              </span>
+              <span className={coincideExacto ? "etiqueta" : reciente && dato?.estable ? "etiqueta info-pill" : "etiqueta aviso-pill"}>
+                {coincideExacto ? "Coincide · Verificando" : reciente && dato?.estable ? "Escena estable" : "Esperando estabilidad"}
+              </span>
+            </div>
+            <img
+              src={`/api/vision/fotograma?secuencia=${estado.data.camara.secuencia}`}
+              alt="Vista cenital de la estación de inspección"
+              draggable={false}
+              onError={() => imagenFallo(true)}
+              onLoad={() => imagenFallo(false)}
+              style={{ width: "100%", maxHeight: "60vh", objectFit: "contain", display: "block", userSelect: "none" }}
+            />
+            {reciente && dato.detecciones.map((d, i) => (
+              <div key={i} style={{
+                position: "absolute", pointerEvents: "none",
+                left: `${d.caja[0] * 100}%`, top: `${d.caja[1] * 100}%`,
+                width: `${(d.caja[2] - d.caja[0]) * 100}%`, height: `${(d.caja[3] - d.caja[1]) * 100}%`,
+                border: `2px solid ${d.ambiguo ? "#f59e0b" : "#34d399"}`, borderRadius: 4,
+              }}>
+                <span style={{ background: "#0f3329", color: "#fff", fontSize: 11, padding: "2px 6px", borderRadius: 4 }}>
+                  {d.clase} · {Math.round(d.confianza * 100)}%
+                </span>
+              </div>
+            ))}
+            <div style={{
+              position: "absolute", pointerEvents: "none",
+              border: `2px dashed ${calibrando ? "#f59e0b" : "#34d399"}`, borderRadius: 6,
+              background: calibrando ? "rgba(245, 158, 11, .12)" : "transparent",
+              left: `${roiVisible[0] * 100}%`, top: `${roiVisible[1] * 100}%`,
+              width: `${(roiVisible[2] - roiVisible[0]) * 100}%`, height: `${(roiVisible[3] - roiVisible[1]) * 100}%`,
+            }}>
+              <span style={{ position: "absolute", bottom: 6, left: 8, background: "rgba(15,51,41,.82)", color: "#fff", fontSize: 11, padding: "2px 7px", borderRadius: 4 }}>
+                Zona de caja · cuenta si el centro está dentro
+              </span>
+            </div>
+            {modoActual === "carga" && (
+              <div style={{ position: "absolute", top: 0, bottom: 0, left: "50%", borderLeft: "3px dashed #f59e0b", pointerEvents: "none" }} />
+            )}
+          </div>
+        ) : (
+          <div className="vacio" style={{ padding: "3rem 1.5rem" }}>
+            <img src="/marca/vacio.webp" alt="" width={84} height={84} style={{ margin: "0 auto .75rem", borderRadius: 12, display: "block" }} />
+            <strong>Cámara en espera</strong>
+            <p className="secundario" style={{ margin: ".35rem auto 0" }}>
+              Elige un pedido arriba y pulsa <strong>Iniciar cámara</strong> para ver la mesa en vivo.
+            </p>
+          </div>
+        )}
+        {falloImagen && estado.data?.camara.activa && <p role="status" className="secundario" style={{ marginTop: ".5rem" }}>Esperando fotograma…</p>}
+        {observacion.error && <p className="aviso" style={{ marginTop: ".6rem", marginBottom: 0 }}>{observacion.error.message}</p>}
+      </section>
+
+      <section className="tarjeta">
+        <div className="tarjeta-cabecera" style={{ marginBottom: ".7rem" }}>
+          <h2>{actual ? `Pedido ${actual.referencia}` : "Contenido esperado"}</h2>
+          {actual && <span className="etiqueta neutro-pill">{actual.destinatario}</span>}
+        </div>
+
+        {clasesNoSoportadas.length > 0 && (
+          <p className="aviso">
+            <strong>Clase no soportada por COCO:</strong> <span className="dato">{clasesNoSoportadas.join(", ")}</span>. Usa un pedido con <span className="dato">cell phone</span>, <span className="dato">mouse</span>, <span className="dato">keyboard</span> o <span className="dato">laptop</span>.
+          </p>
+        )}
+        {dato?.motivoPendiente && <p className="aviso">{dato.motivoPendiente}</p>}
+        {modoActual === "carga" && (
+          <p style={{ marginBottom: ".75rem" }}>
+            Cruces netos: <strong className="num">{dato?.neto ?? 0}</strong> {dato?.bloqueado ? "· Bloqueado por ambigüedad" : ""}
+          </p>
+        )}
+
+        {!actual ? (
+          <p className="secundario">Selecciona un pedido en la barra superior para ver los productos requeridos.</p>
+        ) : (
+          <div className="tabla">
+            <table>
+              <thead><tr><th>Clase IA</th><th>Pedido</th><th>En caja</th><th>Estado</th></tr></thead>
+              <tbody>
+                {clases.map(clase => {
+                  const esperado = esperados[clase] ?? 0;
+                  const observado = dato?.cantidades[clase] ?? 0;
+                  const ok = reciente && observado === esperado;
+                  return (
+                    <tr key={clase}>
+                      <td className="dato">{clase}</td>
+                      <td className="num">{esperado}</td>
+                      <td className="num">{!estado.data?.camara.activa ? "—" : reciente ? observado : "…"}</td>
+                      <td>
+                        <span className={!estado.data?.camara.activa ? "etiqueta neutro-pill" : ok ? "etiqueta" : "etiqueta aviso-pill"}>
+                          {!estado.data?.camara.activa ? "En espera" : !reciente ? "Analizando" : ok ? "Coincide" : observado < esperado ? `Faltan ${esperado - observado}` : `+${observado - esperado} extra`}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {actual?.lineas.some(l => !l.producto.claseReconocible) && (
+          <p className="aviso" style={{ marginTop: ".75rem" }}>Hay productos sin clase IA asignada; no se aprobará automáticamente.</p>
+        )}
+
+        {!autoRegistro && estado.data?.camara.activa && (
+          <div style={{ marginTop: ".85rem" }}>
+            <label className="check" style={{ marginBottom: ".65rem" }}>
+              <input type="checkbox" checked={visible} onChange={e => confirmarVisible(e.target.checked)} />
+              Confirmo visibilidad dentro de la caja.
+            </label>
+            <button className="primario" style={{ width: "100%" }}
+              disabled={!visible || !reciente || confirmar.isPending || !actual || !["EnPreparacion", "Medido"].includes(actual.estado)}
+              onClick={() => confirmar.mutate(visible)}>
+              {modoActual === "carga" ? "Registrar cruce de carga" : "Guardar inspección y evidencia"}
+            </button>
+          </div>
+        )}
+
+        {confirmar.error && <p className="error" role="alert">{confirmar.error.message}</p>}
+        {confirmar.data && (
+          <p className="exito" role="status">
+            {confirmar.data.mensaje} {confirmar.data.estado === "Verificado" ? "· Trigger enviado al celular." : ""}
+          </p>
+        )}
+      </section>
+    </div>
   </>;
 }
