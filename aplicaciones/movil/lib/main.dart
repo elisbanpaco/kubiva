@@ -5,7 +5,7 @@ import 'operaciones.dart';
 
 void main() => runApp(
   MaterialApp(
-    title: 'CargoProof',
+    title: 'Kubiva',
     debugShowCheckedModeBanner: false,
     theme: temaCargoProof(),
     home: const Operaciones(),

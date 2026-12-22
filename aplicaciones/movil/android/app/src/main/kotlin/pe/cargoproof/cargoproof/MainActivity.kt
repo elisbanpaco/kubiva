@@ -1,11 +1,12 @@
 package pe.cargoproof.cargoproof
 
-import io.flutter.embedding.android.FlutterActivity
-import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.MethodChannel
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import com.google.ar.core.ArCoreApk
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var pendiente: MethodChannel.Result? = null
@@ -13,12 +14,29 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pe.cargoproof/ar").setMethodCallHandler { llamada, respuesta ->
-            if (llamada.method != "medir") { respuesta.notImplemented(); return@setMethodCallHandler }
-            if (pendiente != null) { respuesta.error("OCUPADO", "Medición en curso.", null); return@setMethodCallHandler }
-            pendiente = respuesta
-            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.CAMERA), 701)
-            } else abrirMedicion()
+            when (llamada.method) {
+                "soportaArcore" -> {
+                    try {
+                        val estado = ArCoreApk.getInstance().checkAvailability(this)
+                        respuesta.success(estado.isSupported)
+                    } catch (_: Throwable) {
+                        respuesta.success(false)
+                    }
+                }
+                "medir" -> {
+                    if (pendiente != null) {
+                        respuesta.error("OCUPADO", "Medición en curso.", null)
+                        return@setMethodCallHandler
+                    }
+                    pendiente = respuesta
+                    if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(Manifest.permission.CAMERA), 701)
+                    } else {
+                        abrirMedicion()
+                    }
+                }
+                else -> respuesta.notImplemented()
+            }
         }
     }
 

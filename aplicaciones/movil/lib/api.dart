@@ -43,19 +43,37 @@ class Api {
     await almacenamiento.write(key: 'correo', value: correo);
   }
 
-  Future<void> entrarConRostro(
-    String origen,
-    String correo,
-    String fotoBase64,
-  ) async {
+  Future<void> entrarConRostro(String origen, String fotoBase64) async {
     base = _validarOrigen(origen);
     token = null;
     prueba = null;
     final respuesta = await solicitar(
       '/rostro/login',
       metodo: 'POST',
+      datos: {'fotoBase64': fotoBase64, 'consentimiento': true},
+    );
+    token = respuesta['accessToken'];
+    await almacenamiento.write(key: 'sesion', value: token);
+    await almacenamiento.write(key: 'origen', value: base);
+  }
+
+  Future<void> registrarConRostro(
+    String origen, {
+    required String nombre,
+    required String correo,
+    required String clave,
+    required String fotoBase64,
+  }) async {
+    base = _validarOrigen(origen);
+    token = null;
+    prueba = null;
+    final respuesta = await solicitar(
+      '/rostro/registro',
+      metodo: 'POST',
       datos: {
+        'nombre': nombre,
         'email': correo,
+        'password': clave,
         'fotoBase64': fotoBase64,
         'consentimiento': true,
       },

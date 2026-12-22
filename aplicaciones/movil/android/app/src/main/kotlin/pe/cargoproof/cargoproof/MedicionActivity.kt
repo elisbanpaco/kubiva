@@ -2,15 +2,22 @@ package pe.cargoproof.cargoproof
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
-import android.widget.Button
+import android.view.HapticFeedbackConstants
+import android.view.View
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import com.google.ar.core.*
 import java.nio.ByteBuffer
@@ -26,6 +33,8 @@ import kotlin.math.sqrt
 class MedicionActivity : Activity(), GLSurfaceView.Renderer {
     private lateinit var vista: GLSurfaceView
     private lateinit var texto: TextView
+    private lateinit var textoMedida: TextView
+    private lateinit var barraProgreso: ProgressBar
     private var sesion: Session? = null
     private var solicitarInstalacion = true
     private var ancho = 1
@@ -44,6 +53,8 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
     private var establesConsecutivas = 0
     @Volatile private var terminado = false
 
+    private fun dp(valor: Int): Int = (valor * resources.displayMetrics.density).toInt()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         vista = GLSurfaceView(this).apply {
@@ -51,22 +62,104 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
             preserveEGLContextOnPause = true
             setRenderer(this@MedicionActivity)
         }
+
         val contenedor = FrameLayout(this)
         contenedor.addView(vista)
+
+        // Retícula central sutil para encuadrar la caja.
+        val reticula = object : View(this) {
+            private val pincel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xCC34D399.toInt()
+                style = Paint.Style.STROKE
+                strokeWidth = dp(3).toFloat()
+                strokeCap = Paint.Cap.ROUND
+            }
+            override fun onDraw(canvas: Canvas) {
+                val tam = min(width, height) * 0.54f
+                val izq = (width - tam) / 2f
+                val arr = (height - tam) / 2f
+                val der = izq + tam
+                val aba = arr + tam
+                val brazo = dp(26).toFloat()
+                // Esquinas del visor
+                canvas.drawLine(izq, arr, izq + brazo, arr, pincel)
+                canvas.drawLine(izq, arr, izq, arr + brazo, pincel)
+                canvas.drawLine(der, arr, der - brazo, arr, pincel)
+                canvas.drawLine(der, arr, der, arr + brazo, pincel)
+                canvas.drawLine(izq, aba, izq + brazo, aba, pincel)
+                canvas.drawLine(izq, aba, izq, aba - brazo, pincel)
+                canvas.drawLine(der, aba, der - brazo, aba, pincel)
+                canvas.drawLine(der, aba, der, aba - brazo, pincel)
+            }
+        }
+        contenedor.addView(reticula, FrameLayout.LayoutParams(-1, -1))
+
+        // Tarjeta superior flotante con marca, estado y barra de progreso.
+        val cabecera = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(0xE60F3329.toInt())
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), 0x33FFFFFF)
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val titulo = TextView(this).apply {
+            text = "Medición ARCore Depth"
+            setTextColor(0xFFA9C7BA.toInt())
+            textSize = 12.5f
+        }
         texto = TextView(this).apply {
             setTextColor(Color.WHITE)
+            textSize = 15f
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        barraProgreso = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 5
+            progressTintList = ColorStateList.valueOf(0xFF10B981.toInt())
+            progressBackgroundTintList = ColorStateList.valueOf(0x33FFFFFF)
+        }
+        textoMedida = TextView(this).apply {
+            visibility = View.GONE
+            setTextColor(0xFF34D399.toInt())
             textSize = 16f
-            setBackgroundColor(0xCC0F3329.toInt())
-            setPadding(24, 42, 24, 24)
+            setPadding(0, dp(8), 0, 0)
         }
-        contenedor.addView(texto, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-        val cancelar = Button(this).apply {
-            text = "Cancelar"
-            setOnClickListener { finish() }
+        cabecera.addView(titulo)
+        cabecera.addView(texto)
+        cabecera.addView(barraProgreso, LinearLayout.LayoutParams(-1, dp(6)))
+        cabecera.addView(textoMedida)
+
+        val paramsCabecera = FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
+            setMargins(dp(16), dp(40), dp(16), 0)
         }
-        contenedor.addView(cancelar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        contenedor.addView(cabecera, paramsCabecera)
+
+        // Botón inferior flotante estilo píldora en zona ergonómica del pulgar.
+        val cancelar = TextView(this).apply {
+            text = "Cancelar medición"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(0xE60F3329.toInt())
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), 0x44FFFFFF)
+            }
+            setPadding(dp(24), dp(14), dp(24), dp(14))
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                finish()
+            }
+        }
+        val paramsCancelar = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            setMargins(dp(24), 0, dp(24), dp(32))
+        }
+        contenedor.addView(cancelar, paramsCancelar)
+
         setContentView(contenedor)
-        indicar("Apunta a la caja y mueve el celular lentamente alrededor. Se guardará automáticamente.")
+        indicar("Apunta a la caja y mueve el celular lentamente alrededor.", 5)
     }
 
     override fun onResume() {
@@ -133,7 +226,7 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
             if (frame.camera.trackingState != TrackingState.TRACKING) {
-                indicar("Buscando seguimiento espacial… mueve el celular suavemente con buena luz.")
+                indicar("Buscando seguimiento espacial… mueve el celular suavemente con buena luz.", 8)
                 return
             }
 
@@ -143,7 +236,7 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
 
             try { frame.acquireDepthImage16Bits().close() }
             catch (_: com.google.ar.core.exceptions.NotYetAvailableException) {
-                indicar("Obteniendo profundidad… rodéala despacio sin alejarte demasiado.")
+                indicar("Obteniendo profundidad… rodéala despacio sin alejarte demasiado.", 15)
                 return
             }
 
@@ -173,9 +266,9 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
                 puntos.subList(0, puntos.size - 220).clear()
             }
 
-            val progreso = min(99, (framesUtiles * 100) / 8)
+            val progreso = min(75, 18 + (framesUtiles * 57) / 6)
             if (puntos.size < 45 || framesUtiles < 6) {
-                indicar("Escaneando caja automáticamente… $progreso% (mueve un poco el ángulo)")
+                indicar("Escaneando caja automáticamente… $progreso%", progreso)
                 return
             }
 
@@ -193,7 +286,7 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
             val actual = doubleArrayOf(largo, anchoCaja, altoCaja)
 
             if (actual.any { !it.isFinite() || it < 0.04 || it > 5.0 }) {
-                indicar("Acerca o centra mejor la caja en pantalla…")
+                indicar("Acerca o centra mejor la caja dentro del visor…", progreso)
                 return
             }
 
@@ -205,10 +298,13 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
             }
             ultimaMedida = actual
 
-            indicar("Calculando… %.2f × %.2f × %.2f m (%d/3 estable)".format(largo, anchoCaja, altoCaja, establesConsecutivas))
+            val progresoFinal = min(100, 75 + establesConsecutivas * 8)
+            val etiquetaMedida = "%.2f × %.2f × %.2f m".format(largo, anchoCaja, altoCaja)
+            indicar("Estabilizando lectura (%d/3)…".format(establesConsecutivas), progresoFinal, etiquetaMedida)
             if (establesConsecutivas >= 3) {
                 terminado = true
                 runOnUiThread {
+                    vista.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                     setResult(
                         RESULT_OK,
                         Intent()
@@ -220,7 +316,7 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
                 }
             }
         } catch (e: Exception) {
-            indicar("Ajusta el ángulo lentamente… (${e.javaClass.simpleName})")
+            indicar("Ajusta el ángulo lentamente… (${e.javaClass.simpleName})", 10)
         }
     }
 
@@ -231,7 +327,19 @@ class MedicionActivity : Activity(), GLSurfaceView.Renderer {
     private fun shader(tipo: Int, codigo: String): Int {
         val id = GLES20.glCreateShader(tipo); GLES20.glShaderSource(id, codigo); GLES20.glCompileShader(id); return id
     }
-    private fun indicar(mensaje: String) { if (mensaje != ultimaIndicacion) { ultimaIndicacion = mensaje; runOnUiThread { texto.text = mensaje } } }
+    private fun indicar(mensaje: String, progreso: Int? = null, medida: String? = null) {
+        if (mensaje != ultimaIndicacion || medida != null) {
+            ultimaIndicacion = mensaje
+            runOnUiThread {
+                texto.text = mensaje
+                if (progreso != null) barraProgreso.progress = progreso
+                if (medida != null) {
+                    textoMedida.text = medida
+                    textoMedida.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
     private fun fallar(mensaje: String) { runOnUiThread { setResult(RESULT_CANCELED, Intent().putExtra("error", mensaje)); finish() } }
     private fun buffer(valores: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(valores.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(valores); position(0) }
 }

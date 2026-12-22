@@ -33,6 +33,10 @@ class CargoTokens extends ThemeExtension<CargoTokens> {
     required this.radioPildora,
     required this.opacidadDeshabilitado,
     required this.duracionPulso,
+    required this.duracionTransicion,
+    required this.sombraFlotante,
+    required this.veloModal,
+    required this.acentoVivo,
   });
 
   final Color fondo;
@@ -63,6 +67,10 @@ class CargoTokens extends ThemeExtension<CargoTokens> {
   final double radioPildora;
   final double opacidadDeshabilitado;
   final Duration duracionPulso;
+  final Duration duracionTransicion;
+  final Color sombraFlotante;
+  final Color veloModal;
+  final Color acentoVivo;
 
   static const CargoTokens claro = CargoTokens(
     fondo: Color(0xFFF3F6F4),
@@ -93,6 +101,10 @@ class CargoTokens extends ThemeExtension<CargoTokens> {
     radioPildora: 999,
     opacidadDeshabilitado: 0.48,
     duracionPulso: Duration(milliseconds: 90),
+    duracionTransicion: Duration(milliseconds: 240),
+    sombraFlotante: Color(0x1F0F3329),
+    veloModal: Color(0x990F3329),
+    acentoVivo: Color(0xFF10B981),
   );
 
   static CargoTokens of(BuildContext context) =>
@@ -128,6 +140,10 @@ class CargoTokens extends ThemeExtension<CargoTokens> {
     double? radioPildora,
     double? opacidadDeshabilitado,
     Duration? duracionPulso,
+    Duration? duracionTransicion,
+    Color? sombraFlotante,
+    Color? veloModal,
+    Color? acentoVivo,
   }) => CargoTokens(
     fondo: fondo ?? this.fondo,
     superficie: superficie ?? this.superficie,
@@ -157,6 +173,10 @@ class CargoTokens extends ThemeExtension<CargoTokens> {
     radioPildora: radioPildora ?? this.radioPildora,
     opacidadDeshabilitado: opacidadDeshabilitado ?? this.opacidadDeshabilitado,
     duracionPulso: duracionPulso ?? this.duracionPulso,
+    duracionTransicion: duracionTransicion ?? this.duracionTransicion,
+    sombraFlotante: sombraFlotante ?? this.sombraFlotante,
+    veloModal: veloModal ?? this.veloModal,
+    acentoVivo: acentoVivo ?? this.acentoVivo,
   );
 
   @override
@@ -192,6 +212,11 @@ class CargoTokens extends ThemeExtension<CargoTokens> {
       opacidadDeshabilitado:
           lerpDouble(opacidadDeshabilitado, other.opacidadDeshabilitado, t)!,
       duracionPulso: t < 0.5 ? duracionPulso : other.duracionPulso,
+      duracionTransicion:
+          t < 0.5 ? duracionTransicion : other.duracionTransicion,
+      sombraFlotante: Color.lerp(sombraFlotante, other.sombraFlotante, t)!,
+      veloModal: Color.lerp(veloModal, other.veloModal, t)!,
+      acentoVivo: Color.lerp(acentoVivo, other.acentoVivo, t)!,
     );
   }
 }
