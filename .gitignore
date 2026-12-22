@@ -5,15 +5,22 @@
 **/bin/
 **/obj/
 **/node_modules/
+**/.pnpm-store/
 **/.next/
+**/.remotion/
 **/*.tsbuildinfo
 .herramientas/
 **/.dart_tool/
 **/build/
 **/local.properties
+**/*.apk
 **/.venv/
 __pycache__/
 *.pyc
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
 datos_privados/
 aprendizaje/modelos/*
 aprendizaje/datos/*
@@ -21,3 +28,4 @@ aprendizaje/datos/*
 .agents/
 skills-lock.json
 videos/
+documentacion/imagenes-exposicion
