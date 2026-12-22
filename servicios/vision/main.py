@@ -10,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, model_validator
 
 from configuracion import Configuracion
+from medicion_foto import generar_marcador_png, medir_por_fotos
 from motor_inspeccion import MotorInspeccion
 from rostro import Rostro
 
@@ -24,7 +25,7 @@ async def ciclo_vida(app: FastAPI):
     app.state.motor.detener()
 
 
-app = FastAPI(title="CargoProof · Visión local", lifespan=ciclo_vida, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Kubiva · Visión local", lifespan=ciclo_vida, docs_url=None, redoc_url=None, openapi_url=None)
 portador = HTTPBearer(auto_error=False)
 
 
@@ -76,9 +77,31 @@ def rostro(entrada: SolicitudRostro):
         raise HTTPException(409, str(error)) from error
 
 
+class SolicitudMedicionFoto(BaseModel):
+    fotoSuperiorBase64: str = Field(min_length=10, max_length=5_400_000)
+    fotoLateralBase64: str = Field(min_length=10, max_length=5_400_000)
+    marcadorCm: float = Field(default=10.0, ge=3.0, le=30.0)
+
+
+@app.post("/medir-foto", dependencies=[Depends(autorizar)])
+def medir_foto(entrada: SolicitudMedicionFoto):
+    try:
+        return medir_por_fotos(entrada.fotoSuperiorBase64, entrada.fotoLateralBase64, entrada.marcadorCm)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.get("/medir-foto/marcador", dependencies=[Depends(autorizar)])
+def marcador_aruco():
+    try:
+        return Response(generar_marcador_png(), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+    except ValueError as error:
+        raise HTTPException(500, str(error)) from error
+
+
 @app.get("/salud")
 def salud():
-    return {"servicio": "CargoProof visión", "estado": "activo"}
+    return {"servicio": "Kubiva visión", "estado": "activo"}
 
 
 @app.get("/estado", dependencies=privado)
