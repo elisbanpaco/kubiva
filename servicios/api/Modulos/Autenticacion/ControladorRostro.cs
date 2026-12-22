@@ -20,7 +20,13 @@ public sealed class RegistroFacial
     public DateTimeOffset ExpiraUtc { get; set; }
 }
 public sealed record FotoRostro([Required, MaxLength(2700000)] string FotoBase64, bool Consentimiento);
-public sealed record LoginFacial([Required, EmailAddress] string Email, [Required, MaxLength(2700000)] string FotoBase64, bool Consentimiento);
+public sealed record LoginFacial([EmailAddress] string? Email, [Required, MaxLength(2700000)] string FotoBase64, bool Consentimiento);
+public sealed record SolicitudRegistroFacial(
+    [Required, StringLength(160, MinimumLength = 2)] string Nombre,
+    [Required, EmailAddress, StringLength(200)] string Email,
+    [Required, StringLength(128, MinimumLength = 12)] string Password,
+    [Required, MaxLength(2700000)] string FotoBase64,
+    bool Consentimiento);
 public sealed record PruebaFacial(string UsuarioId, string Sesion, DateTimeOffset ExpiraUtc, DateTimeOffset EnroladoUtc);
 
 [ApiController, Authorize, EnableRateLimiting("autenticacion"), Route("api/rostro")]
@@ -28,29 +34,137 @@ public sealed class ControladorRostro(ContextoBaseDatos datos, IHttpClientFactor
     IConfiguration configuracion, IDataProtectionProvider proteccion,
     UserManager<Usuario> usuarios, SignInManager<Usuario> acceso) : ControllerBase
 {
+    [AllowAnonymous, HttpPost("registro")]
+    public async Task<IActionResult> RegistrarConRostro(SolicitudRegistroFacial entrada, CancellationToken ct)
+    {
+        if (!entrada.Consentimiento) return BadRequest("Confirme el uso de su fotografía para crear la cuenta.");
+        var correo = entrada.Email.Trim().ToLowerInvariant();
+        if (await usuarios.FindByEmailAsync(correo) is not null)
+            return Conflict("Ya existe una cuenta registrada con ese correo.");
+
+        var organizacion = await datos.Organizaciones.OrderBy(o => o.Id).FirstOrDefaultAsync(ct);
+        if (organizacion is null)
+            return Conflict("La organización inicial aún no está configurada.");
+
+        // Validar calidad del rostro y extraer descriptor ANTES de crear el usuario.
+        var extraido = await Solicitar(entrada.FotoBase64, null, ct);
+        if (extraido.Error is not null) return extraido.Error;
+        var descriptorJson = extraido.Datos!.Value.GetProperty("descriptor").GetRawText();
+
+        var usuario = new Usuario
+        {
+            UserName = correo,
+            Email = correo,
+            EmailConfirmed = true,
+            Nombre = entrada.Nombre.Trim(),
+            OrganizacionId = organizacion.Id,
+        };
+
+        await using var tx = await datos.Database.BeginTransactionAsync(ct);
+        var creado = await usuarios.CreateAsync(usuario, entrada.Password);
+        if (!creado.Succeeded)
+            return BadRequest(string.Join(" ", creado.Errors.Select(e => e.Description)));
+
+        var rol = await usuarios.AddToRoleAsync(usuario, "operario");
+        if (!rol.Succeeded)
+            return BadRequest("No se pudo asignar el rol de operario.");
+
+        datos.Rostros.Add(new RegistroFacial
+        {
+            Id = usuario.Id,
+            OrganizacionId = organizacion.Id,
+            DescriptorProtegido = proteccion.CreateProtector("rostro.referencia.v1").Protect(descriptorJson),
+            ConsentimientoUtc = DateTimeOffset.UtcNow,
+            ExpiraUtc = DateTimeOffset.UtcNow.AddDays(90),
+        });
+        datos.Auditoria.Add(new RegistroAuditoria
+        {
+            OrganizacionId = organizacion.Id,
+            UsuarioId = usuario.Id,
+            Accion = "usuario.registrado_movil",
+            EntidadId = Guid.Parse(usuario.Id),
+        });
+        await datos.SaveChangesAsync(ct);
+        await tx.CommitAsync();
+
+        acceso.AuthenticationScheme = IdentityConstants.BearerScheme;
+        await acceso.SignInAsync(usuario, isPersistent: false);
+        return new EmptyResult();
+    }
+
     [AllowAnonymous, HttpPost("login")]
     public async Task<IActionResult> IniciarConRostro(LoginFacial entrada, CancellationToken ct)
     {
         if (!entrada.Consentimiento) return BadRequest("Confirme el uso de su fotografía para iniciar sesión.");
-        var usuario = await usuarios.FindByEmailAsync(entrada.Email.Trim());
-        if (usuario is null) return Unauthorized("No existe una cuenta registrada con ese correo.");
-        if (await usuarios.IsLockedOutAsync(usuario))
-            return Unauthorized("La cuenta está bloqueada temporalmente por varios intentos fallidos.");
+        var protector = proteccion.CreateProtector("rostro.referencia.v1");
+        Usuario? usuario;
 
-        var registro = await datos.Rostros.IgnoreQueryFilters()
-            .SingleOrDefaultAsync(r => r.Id == usuario.Id && r.ExpiraUtc > DateTimeOffset.UtcNow, ct);
-        if (registro is null)
-            return Conflict("Esta cuenta aún no tiene rostro enrolado. Inicia sesión con correo y contraseña o solicita enrolamiento.");
-
-        var referencia = JsonSerializer.Deserialize<float[]>(
-            proteccion.CreateProtector("rostro.referencia.v1").Unprotect(registro.DescriptorProtegido));
-        var resultado = await Solicitar(entrada.FotoBase64, referencia, ct);
-        if (resultado.Error is not null) return resultado.Error;
-
-        if (!resultado.Datos!.Value.GetProperty("coincide").GetBoolean())
+        if (!string.IsNullOrWhiteSpace(entrada.Email))
         {
-            await usuarios.AccessFailedAsync(usuario);
-            return Unauthorized("El rostro no coincide con el usuario indicado.");
+            usuario = await usuarios.FindByEmailAsync(entrada.Email.Trim());
+            if (usuario is null) return Unauthorized("No existe una cuenta registrada con ese correo.");
+            if (await usuarios.IsLockedOutAsync(usuario))
+                return Unauthorized("La cuenta está bloqueada temporalmente por varios intentos fallidos.");
+
+            var registro = await datos.Rostros.IgnoreQueryFilters()
+                .SingleOrDefaultAsync(r => r.Id == usuario.Id && r.ExpiraUtc > DateTimeOffset.UtcNow, ct);
+            if (registro is null)
+                return Conflict("Esta cuenta aún no tiene rostro enrolado. Inicia sesión con correo y contraseña o solicita enrolamiento.");
+
+            var referencia = JsonSerializer.Deserialize<float[]>(protector.Unprotect(registro.DescriptorProtegido));
+            var resultado = await Solicitar(entrada.FotoBase64, referencia, ct);
+            if (resultado.Error is not null) return resultado.Error;
+
+            if (!resultado.Datos!.Value.GetProperty("coincide").GetBoolean())
+            {
+                await usuarios.AccessFailedAsync(usuario);
+                return Unauthorized("El rostro no coincide con el usuario indicado.");
+            }
+        }
+        else
+        {
+            // Identificación 1:N sin pedir correo: extrae descriptor SFace y compara contra todos los enrolados vigentes.
+            var extraido = await Solicitar(entrada.FotoBase64, null, ct);
+            if (extraido.Error is not null) return extraido.Error;
+            var actual = JsonSerializer.Deserialize<float[]>(extraido.Datos!.Value.GetProperty("descriptor").GetRawText());
+            if (actual is null || actual.Length != 128)
+                return Problem("No se pudo extraer la referencia facial.", statusCode: 409);
+
+            var vigentes = await datos.Rostros.IgnoreQueryFilters()
+                .Where(r => r.ExpiraUtc > DateTimeOffset.UtcNow)
+                .AsNoTracking()
+                .ToListAsync(ct);
+            if (vigentes.Count == 0)
+                return Conflict("Aún no hay rostros enrolados. Pide al administrador que enrolle tu rostro o entra con correo y contraseña.");
+
+            string? mejorId = null;
+            double mejor = -1.0, segundo = -1.0;
+            foreach (var reg in vigentes)
+            {
+                float[]? refVec;
+                try { refVec = JsonSerializer.Deserialize<float[]>(protector.Unprotect(reg.DescriptorProtegido)); }
+                catch { continue; }
+                if (refVec is null || refVec.Length != actual.Length) continue;
+                var puntaje = SimilitudCoseno(actual, refVec);
+                if (puntaje > mejor)
+                {
+                    segundo = mejor;
+                    mejor = puntaje;
+                    mejorId = reg.Id;
+                }
+                else if (puntaje > segundo)
+                {
+                    segundo = puntaje;
+                }
+            }
+
+            if (mejorId is null || mejor < 0.42 || (vigentes.Count > 1 && mejor - segundo < 0.06))
+                return Unauthorized("No te reconocimos con suficiente certeza. Mejora la iluminación o ingresa con correo y contraseña.");
+
+            usuario = await usuarios.FindByIdAsync(mejorId);
+            if (usuario is null) return Unauthorized("Cuenta no disponible.");
+            if (await usuarios.IsLockedOutAsync(usuario))
+                return Unauthorized("La cuenta está bloqueada temporalmente por varios intentos fallidos.");
         }
 
         await usuarios.ResetAccessFailedCountAsync(usuario);
@@ -68,14 +182,28 @@ public sealed class ControladorRostro(ContextoBaseDatos datos, IHttpClientFactor
         return new EmptyResult();
     }
 
+    private static double SimilitudCoseno(float[] a, float[] b)
+    {
+        double punto = 0, na = 0, nb = 0;
+        for (int i = 0; i < a.Length; i++)
+        {
+            punto += a[i] * b[i];
+            na += a[i] * a[i];
+            nb += b[i] * b[i];
+        }
+        var denom = Math.Sqrt(na) * Math.Sqrt(nb);
+        return denom > 1e-9 ? punto / denom : -1.0;
+    }
+
     [HttpGet("estado")]
     public async Task<IActionResult> Estado(CancellationToken ct) => Ok(new
     { enrolado = await datos.Rostros.AnyAsync(r => r.Id == datos.UsuarioActual && r.ExpiraUtc > DateTimeOffset.UtcNow, ct),
       limitacion = "Sin prueba de vida; uso supervisado. Referencia retenida hasta 90 días o revocación." });
 
-    [HttpPost("enrolar/{usuarioId}"), Authorize(Roles = "administrador")]
+    [HttpPost("enrolar/{usuarioId}")]
     public async Task<IActionResult> Enrolar(string usuarioId, FotoRostro entrada, CancellationToken ct)
     {
+        if (usuarioId != datos.UsuarioActual && !User.IsInRole("administrador")) return Forbid();
         if (!entrada.Consentimiento) return BadRequest("Se requiere consentimiento informado de la persona presente.");
         if (!await datos.Users.AnyAsync(u => u.Id == usuarioId && u.OrganizacionId == datos.OrganizacionActual, ct)) return NotFound();
         var resultado = await Solicitar(entrada.FotoBase64, null, ct);
@@ -127,7 +255,18 @@ public sealed class ControladorRostro(ContextoBaseDatos datos, IHttpClientFactor
             using var cliente = clientes.CreateClient("vision");
             cliente.Timeout = TimeSpan.FromSeconds(30);
             using var respuesta = await cliente.SendAsync(solicitud, ct);
-            if (!respuesta.IsSuccessStatusCode) return (null, Problem("No se pudo comparar el rostro. Revise foto, modelos y servicio de visión.", statusCode: 409));
+            if (!respuesta.IsSuccessStatusCode)
+            {
+                string? detalle = null;
+                try
+                {
+                    var err = await respuesta.Content.ReadFromJsonAsync<JsonElement>(ct);
+                    if (err.ValueKind == JsonValueKind.Object && err.TryGetProperty("detail", out var d))
+                        detalle = d.GetString();
+                }
+                catch { /* Usar mensaje por defecto */ }
+                return (null, Problem(detalle ?? "No se pudo validar el rostro. Mejora la iluminación e inténtalo de nuevo.", statusCode: (int)respuesta.StatusCode));
+            }
             return (await respuesta.Content.ReadFromJsonAsync<JsonElement>(ct), null);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)

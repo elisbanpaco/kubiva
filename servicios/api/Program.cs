@@ -47,7 +47,9 @@ builder.Services.AddAntiforgery(opciones =>
 builder.Services.AddAuthorization();
 builder.Services.AddSingleton<CargoProof.Api.Modulos.Logistica.EstadoOperacion>();
 builder.Services.AddSingleton<CargoProof.Api.Modulos.Logistica.BusEventosOperacion>();
-builder.Services.AddSingleton<CargoProof.Api.Modulos.Logistica.RegistroTrackingTrabajador>();
+var carpetaTracking = Path.Combine(Path.GetFullPath(string.IsNullOrWhiteSpace(almacenamiento)
+    ? Path.Combine(builder.Environment.ContentRootPath, "..", "..", "datos_privados") : almacenamiento), "tracking");
+builder.Services.AddSingleton(new CargoProof.Api.Modulos.Logistica.RegistroTrackingTrabajador(carpetaTracking));
 builder.Services.AddHostedService<LimpiezaRostros>();
 builder.Services.AddHttpClient("vision", cliente =>
 {
@@ -95,7 +97,9 @@ app.Use(async (contexto, siguiente) =>
     if (!HttpMethods.IsGet(contexto.Request.Method) && !HttpMethods.IsHead(contexto.Request.Method)
         && !HttpMethods.IsOptions(contexto.Request.Method)
         && !contexto.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-        && !(contexto.Request.Path == "/api/autenticacion/login" && contexto.Request.Query["useCookies"] == "false"))
+        && !(contexto.Request.Path == "/api/autenticacion/login" && contexto.Request.Query["useCookies"] == "false")
+        && !((contexto.Request.Path == "/api/rostro/login" || contexto.Request.Path == "/api/rostro/registro")
+            && !contexto.Request.Cookies.ContainsKey("cargoproof.sesion")))
     {
         var origen = contexto.Request.Headers.Origin.ToString();
         if (!string.IsNullOrEmpty(origen) && !string.Equals(origen,
@@ -118,7 +122,7 @@ app.Use(async (contexto, siguiente) =>
     }
     await siguiente();
 });
-app.MapGet("/salud", () => Results.Ok(new { servicio = "CargoProof API", estado = "activo" }));
+app.MapGet("/salud", () => Results.Ok(new { servicio = "Kubiva API", estado = "activo" }));
 app.MapGet("/salud/listo", async (ContextoBaseDatos datos, CancellationToken ct) =>
 {
     if (!await datos.Database.CanConnectAsync(ct))

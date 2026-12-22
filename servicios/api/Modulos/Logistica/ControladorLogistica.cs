@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.ComponentModel.DataAnnotations;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading.Channels;
 using CargoProof.Api.Datos;
@@ -50,11 +52,37 @@ public sealed record PuntoTracking(Guid Id, double Latitud, double Longitud, dou
 
 public sealed class RegistroTrackingTrabajador
 {
+    private readonly string _carpeta;
     private readonly ConcurrentDictionary<(Guid OrgId, string UsuarioId), List<PuntoTracking>> _puntos = new();
+    private static readonly JsonSerializerOptions JsonOpciones = new(JsonSerializerDefaults.Web);
+
+    public RegistroTrackingTrabajador(string carpeta)
+    {
+        _carpeta = carpeta;
+        Directory.CreateDirectory(_carpeta);
+    }
+
+    private string RutaArchivo(Guid orgId, string usuarioId)
+    {
+        var limpio = new string(usuarioId.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').ToArray());
+        return Path.Combine(_carpeta, $"{orgId:N}_{limpio}.json");
+    }
+
+    private List<PuntoTracking> ObtenerOCargar(Guid orgId, string usuarioId) =>
+        _puntos.GetOrAdd((orgId, usuarioId), _ =>
+        {
+            var ruta = RutaArchivo(orgId, usuarioId);
+            if (!File.Exists(ruta)) return [];
+            try
+            {
+                return JsonSerializer.Deserialize<List<PuntoTracking>>(File.ReadAllText(ruta), JsonOpciones) ?? [];
+            }
+            catch { return []; }
+        });
 
     public int Agregar(Guid orgId, string usuarioId, IEnumerable<PuntoTracking> lote)
     {
-        var lista = _puntos.GetOrAdd((orgId, usuarioId), _ => []);
+        var lista = ObtenerOCargar(orgId, usuarioId);
         var agregados = 0;
         lock (lista)
         {
@@ -63,25 +91,48 @@ public sealed class RegistroTrackingTrabajador
             {
                 if (!double.IsFinite(p.Latitud) || !double.IsFinite(p.Longitud) || p.Latitud is < -90 or > 90 || p.Longitud is < -180 or > 180)
                     continue;
+                if (!double.IsFinite(p.PrecisionM) || p.PrecisionM < 0)
+                    continue;
                 if (existentes.Add(p.Id)) { lista.Add(p); agregados++; }
             }
             if (lista.Count > 2000) lista.RemoveRange(0, lista.Count - 2000);
+            if (agregados > 0)
+            {
+                try
+                {
+                    var ruta = RutaArchivo(orgId, usuarioId);
+                    var tmp = ruta + ".tmp";
+                    File.WriteAllText(tmp, JsonSerializer.Serialize(lista, JsonOpciones));
+                    File.Move(tmp, ruta, overwrite: true);
+                }
+                catch { /* Mantener en memoria si hay bloqueo momentáneo de disco */ }
+            }
         }
         return agregados;
     }
 
-    public List<PuntoTracking> Listar(Guid orgId, string usuarioId)
+    public List<PuntoTracking> Listar(Guid orgId, string usuarioId, DateTimeOffset? desdeUtc = null)
     {
-        if (!_puntos.TryGetValue((orgId, usuarioId), out var lista)) return [];
-        lock (lista) return lista.OrderBy(x => x.InstanteUtc).ToList();
+        var lista = ObtenerOCargar(orgId, usuarioId);
+        lock (lista)
+        {
+            IEnumerable<PuntoTracking> consulta = lista;
+            if (desdeUtc.HasValue) consulta = consulta.Where(x => x.InstanteUtc >= desdeUtc.Value);
+            return consulta.OrderBy(x => x.InstanteUtc).ToList();
+        }
     }
 }
 
 public sealed record CambioPausa(bool Pausado);
+public sealed record SolicitudMedicionFoto(
+    [Required, MaxLength(5400000)] string FotoSuperiorBase64,
+    [Required, MaxLength(5400000)] string FotoLateralBase64,
+    [Range(3, 30)] double MarcadorCm = 10.0);
 
 [ApiController, Authorize, Route("api/logistica")]
 public sealed class ControladorLogistica(ContextoBaseDatos datos, IHubContext<HubOperaciones> hub,
-    EstadoOperacion estado, BusEventosOperacion eventos, RegistroTrackingTrabajador tracking) : ControllerBase
+    EstadoOperacion estado, BusEventosOperacion eventos, RegistroTrackingTrabajador tracking,
+    IHttpClientFactory clientes, IConfiguration configuracion) : ControllerBase
 {
     private static readonly JsonSerializerOptions JsonOpciones = new(JsonSerializerDefaults.Web);
 
@@ -132,8 +183,9 @@ public sealed class ControladorLogistica(ContextoBaseDatos datos, IHubContext<Hu
     }
 
     [HttpGet("tracking/{usuarioId}"), Authorize(Roles = "administrador,operario")]
-    public IActionResult ObtenerTracking(string usuarioId) =>
-        Ok(tracking.Listar(datos.OrganizacionActual, usuarioId));
+    public IActionResult ObtenerTracking(string usuarioId, [FromQuery] int? horas) =>
+        Ok(tracking.Listar(datos.OrganizacionActual, usuarioId,
+            horas is > 0 and <= 168 ? DateTimeOffset.UtcNow.AddHours(-horas.Value) : null));
 
     [HttpGet]
     public async Task<IActionResult> Listar(CancellationToken ct) => Ok(await datos.Operaciones.AsNoTracking().Take(200).ToListAsync(ct));
@@ -149,19 +201,106 @@ public sealed class ControladorLogistica(ContextoBaseDatos datos, IHubContext<Hu
     [HttpPost("{id:guid}/medicion"), Authorize(Roles = "administrador,operario")]
     public async Task<IActionResult> Medir(Guid id, Medicion entrada, CancellationToken ct)
     {
-        if (entrada.Metodo is not ("arcore_depth" or "cinta_manual") ||
+        if (entrada.Metodo is not ("arcore_depth" or "cinta_manual" or "foto_aruco") ||
             !new[] { entrada.LargoM, entrada.AnchoM, entrada.AltoM }.All(double.IsFinite))
             return BadRequest("Medición o método no válido.");
         var pedido = await datos.Pedidos.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (pedido is null) return NotFound();
-        if (pedido.OperadorId != datos.UsuarioActual) return Forbid();
+        if (pedido.OperadorId != datos.UsuarioActual && !User.IsInRole("administrador")) return Forbid();
         if (pedido.Estado is not (EstadoPedido.Verificado or EstadoPedido.Medido)) return Conflict("Primero verifique el pedido.");
-        var operacion = await datos.Operaciones.SingleAsync(x => x.Id == id, ct);
+        var operacion = await datos.Operaciones.SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (operacion is null)
+        {
+            operacion = new Operacion { Id = id, OrganizacionId = datos.OrganizacionActual };
+            datos.Operaciones.Add(operacion);
+        }
         operacion.LargoM = entrada.LargoM; operacion.AnchoM = entrada.AnchoM; operacion.AltoM = entrada.AltoM;
         operacion.MetodoMedicion = entrada.Metodo;
         pedido.Estado = EstadoPedido.Medido;
         await Guardar(pedido, operacion, "paquete.medido", ct);
         return Ok(operacion);
+    }
+
+    [HttpPost("{id:guid}/medicion-foto"), Authorize(Roles = "administrador,operario")]
+    public async Task<IActionResult> MedirConFoto(Guid id, SolicitudMedicionFoto entrada, CancellationToken ct)
+    {
+        var pedido = await datos.Pedidos.SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (pedido is null) return NotFound();
+        if (pedido.OperadorId != datos.UsuarioActual && !User.IsInRole("administrador")) return Forbid();
+        if (pedido.Estado is not (EstadoPedido.Verificado or EstadoPedido.Medido)) return Conflict("Primero verifique el pedido.");
+
+        var secreto = configuracion["Vision:Secreto"];
+        if (string.IsNullOrWhiteSpace(secreto) || secreto.Length < 32)
+            return Problem("Configure el servicio de visión antes de medir con foto.", statusCode: 503);
+
+        using var solicitud = new HttpRequestMessage(HttpMethod.Post, "medir-foto");
+        solicitud.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secreto);
+        solicitud.Content = JsonContent.Create(new
+        {
+            fotoSuperiorBase64 = entrada.FotoSuperiorBase64,
+            fotoLateralBase64 = entrada.FotoLateralBase64,
+            marcadorCm = entrada.MarcadorCm,
+        });
+
+        try
+        {
+            using var cliente = clientes.CreateClient("vision");
+            cliente.Timeout = TimeSpan.FromSeconds(30);
+            using var respuesta = await cliente.SendAsync(solicitud, ct);
+            if (!respuesta.IsSuccessStatusCode)
+            {
+                string? detalle = null;
+                try
+                {
+                    var err = await respuesta.Content.ReadFromJsonAsync<JsonElement>(ct);
+                    if (err.ValueKind == JsonValueKind.Object && err.TryGetProperty("detail", out var d))
+                        detalle = d.GetString();
+                }
+                catch { }
+                return Problem(detalle ?? "No se pudo calcular la medida desde las fotos.", statusCode: (int)respuesta.StatusCode);
+            }
+
+            var medido = await respuesta.Content.ReadFromJsonAsync<JsonElement>(ct);
+            var largoM = medido.GetProperty("largoM").GetDouble();
+            var anchoM = medido.GetProperty("anchoM").GetDouble();
+            var altoM = medido.GetProperty("altoM").GetDouble();
+
+            var operacion = await datos.Operaciones.SingleOrDefaultAsync(x => x.Id == id, ct);
+            if (operacion is null)
+            {
+                operacion = new Operacion { Id = id, OrganizacionId = datos.OrganizacionActual };
+                datos.Operaciones.Add(operacion);
+            }
+            operacion.LargoM = largoM; operacion.AnchoM = anchoM; operacion.AltoM = altoM;
+            operacion.MetodoMedicion = "foto_aruco";
+            pedido.Estado = EstadoPedido.Medido;
+            await Guardar(pedido, operacion, "paquete.medido_foto", ct);
+            return Ok(operacion);
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            return Problem("Servicio de visión no disponible para medición por foto.", statusCode: 503);
+        }
+    }
+
+    [HttpGet("marcador-aruco")]
+    public async Task<IActionResult> MarcadorAruco(CancellationToken ct)
+    {
+        var secreto = configuracion["Vision:Secreto"];
+        if (string.IsNullOrWhiteSpace(secreto) || secreto.Length < 32)
+            return Problem("Servicio de visión no configurado.", statusCode: 503);
+        using var solicitud = new HttpRequestMessage(HttpMethod.Get, "medir-foto/marcador");
+        solicitud.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secreto);
+        try
+        {
+            using var respuesta = await clientes.CreateClient("vision").SendAsync(solicitud, ct);
+            if (!respuesta.IsSuccessStatusCode) return Problem("No se pudo generar el marcador.", statusCode: 502);
+            return File(await respuesta.Content.ReadAsByteArrayAsync(ct), "image/png", "marcador-aruco-10cm.png");
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            return Problem("Servicio de visión no disponible.", statusCode: 503);
+        }
     }
 
     [HttpPost("plan"), Authorize(Roles = "administrador,operario")]
