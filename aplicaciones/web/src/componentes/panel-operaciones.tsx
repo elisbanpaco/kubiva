@@ -9,6 +9,7 @@ import { PanelPedidos } from "@/modulos/pedidos/panel-pedidos";
 import { PanelAuditoria, PanelUsuarios } from "@/modulos/usuarios/panel-usuarios";
 import { PanelEstacion } from "@/modulos/inspeccion/panel-estacion";
 import { PanelLogistica } from "@/modulos/logistica/panel-logistica";
+import { PanelActividadTrabajador } from "@/modulos/logistica/mapa-calor-actividad";
 
 export function PanelOperaciones() {
   const cliente = useQueryClient();
@@ -27,17 +28,17 @@ export function PanelOperaciones() {
     onSuccess: () => { cliente.clear(); seleccionar("Resumen"); void yo.refetch(); } });
   const sinSesion = yo.error instanceof ErrorApi && yo.error.estado === 401;
 
-  if (yo.isPending) return <main><p role="status">Conectando con CargoProof…</p></main>;
+  if (yo.isPending) return <main><p role="status">Conectando con Kubiva…</p></main>;
 
   if (!yo.data) return (
     <main className="acceso">
       <div className="marca">
         <img src="/marca/logo.webp" alt="" className="marca-icono" width={30} height={30} />
-        CargoProof AI
+        Kubiva
       </div>
       <h1>Iniciar sesión</h1>
       <p className="secundario">Ingresa con la cuenta asignada por tu administrador.</p>
-      <img src="/marca/hero.webp" alt="Estación de inspección visual CargoProof AI" className="hero-imagen" style={{ marginBottom: "1rem" }} />
+      <img src="/marca/hero.webp" alt="Estación de inspección visual Kubiva" className="hero-imagen" style={{ marginBottom: "1rem" }} />
       {!sinSesion && <p className="error" role="alert">{yo.error?.message ?? "No se pudo consultar la sesión."}</p>}
       <section className="tarjeta">
         <form onSubmit={e => { e.preventDefault(); entrar.mutate(Object.fromEntries(new FormData(e.currentTarget))); }}>
@@ -60,7 +61,7 @@ export function PanelOperaciones() {
   const opciones = [
     { nombre: "Resumen", Icono: LayoutDashboard },
     { nombre: "Pedidos", Icono: ClipboardList },
-    { nombre: "Logística", Icono: PackageCheck },
+    { nombre: "Actividad y Medidas", Icono: PackageCheck },
     { nombre: "Catálogo", Icono: Boxes },
     ...(yo.data.roles.some(r => ["administrador", "operario"].includes(r)) ? [{ nombre: "Estación", Icono: Camera }] : []),
     ...(admin ? [{ nombre: "Personal", Icono: Users }, { nombre: "Auditoría", Icono: ScrollText }] : []),
@@ -75,7 +76,7 @@ export function PanelOperaciones() {
       <aside>
         <div className="marca">
           <img src="/marca/logo.webp" alt="" className="marca-icono" width={30} height={30} />
-          CargoProof AI
+          Kubiva
         </div>
         <nav aria-label="Secciones de operaciones">
           {opciones.map(({ nombre, Icono }) => (
@@ -129,8 +130,8 @@ export function PanelOperaciones() {
             {[
               { nombre: "Pedidos totales", valor: listaPedidos.length },
               { nombre: "En preparación", valor: listaPedidos.filter(p => p.estado === "EnPreparacion").length },
-              { nombre: "Verificados / Medidos", valor: listaPedidos.filter(p => ["Verificado", "Medido"].includes(p.estado)).length },
-              { nombre: "Productos activos", valor: listaProductos.filter(p => p.activo).length },
+              { nombre: "Verificados", valor: listaPedidos.filter(p => p.estado === "Verificado").length },
+              { nombre: "Medidos y guardados", valor: listaPedidos.filter(p => p.estado === "Medido").length },
             ].map(x => (
               <section className="tarjeta" key={x.nombre}>
                 <span className="secundario">{x.nombre}</span>
@@ -138,6 +139,14 @@ export function PanelOperaciones() {
               </section>
             ))}
           </div>
+          {yo.data.roles.some(r => ["administrador", "operario"].includes(r)) && (
+            <PanelActividadTrabajador
+              usuario={yo.data}
+              pedidos={listaPedidos}
+              pausado={!!pausa.data?.pausado}
+              titulo="Monitor de actividad y mapa de calor en vivo"
+            />
+          )}
           <section className="tarjeta">
             <div className="hero-flujo">
               <div>
@@ -145,11 +154,11 @@ export function PanelOperaciones() {
                   <div className="mosaico-animado" role="img" aria-label="Secuencia animada de escaneo y verificación de caja" />
                   <div>
                     <h2 style={{ marginBottom: ".2rem" }}>Flujo de operación</h2>
-                    <small>Inspección cenital → Odometría ARCore → Tracking</small>
+                    <small>Acceso biométrico → Inspección visual → Medición ARCore → Tracking</small>
                   </div>
                 </div>
                 <p className="secundario">
-                  Una caja por pedido. Inspecciona productos electrónicos con la cámara USB, mide el paquete automáticamente desde el celular y monitorea el espacio y recorrido en Logística.
+                  El trabajador ingresa con rostro o credenciales, activa su tracking de jornada, verifica los productos con cámara USB y guarda las dimensiones de cada caja desde el celular.
                 </p>
                 <div className="acciones" style={{ marginTop: "1rem" }}>
                   <button className="primario" onClick={() => seleccionar("Pedidos")}>Ir a Pedidos</button>
@@ -157,7 +166,7 @@ export function PanelOperaciones() {
                   {yo.data.roles.some(r => ["administrador", "operario"].includes(r)) && (
                     <button onClick={() => seleccionar("Estación")}>Abrir Estación</button>
                   )}
-                  <button onClick={() => seleccionar("Logística")}>Ver Logística</button>
+                  <button onClick={() => seleccionar("Actividad y Medidas")}>Ver Medidas y Actividad</button>
                 </div>
               </div>
               <img src="/marca/hero.webp" alt="Ilustración de inspección visual de paquetes electrónicos" className="hero-imagen" />
@@ -168,7 +177,7 @@ export function PanelOperaciones() {
         {!cargando && !error && seccion === "Pedidos" && <PanelPedidos pedidos={listaPedidos} productos={listaProductos} usuario={yo.data} />}
         {!cargando && !error && seccion === "Catálogo" && <PanelCatalogo productos={listaProductos} administrador={admin} />}
         {!cargando && !error && seccion === "Estación" && <PanelEstacion pedidos={listaPedidos} usuario={yo.data} />}
-        {!cargando && !error && seccion === "Logística" && <PanelLogistica pedidos={listaPedidos} usuario={yo.data} />}
+        {!cargando && !error && seccion === "Actividad y Medidas" && <PanelLogistica pedidos={listaPedidos} usuario={yo.data} pausado={!!pausa.data?.pausado} />}
         {admin && seccion === "Personal" && <PanelUsuarios />}
         {admin && seccion === "Auditoría" && <PanelAuditoria />}
       </main>

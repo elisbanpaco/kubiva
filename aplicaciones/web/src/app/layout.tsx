@@ -3,7 +3,7 @@ import { Proveedores } from "@/componentes/proveedores";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "CargoProof AI · Operaciones",
+  title: "Kubiva · Operaciones",
   description: "Control de pedidos, inspección visual y trazabilidad logística",
 };
 

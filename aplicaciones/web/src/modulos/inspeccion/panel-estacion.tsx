@@ -41,8 +41,6 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
   const [calibrando, activarCalibracion] = useState(false);
   const [arrastre, fijarArrastre] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [falloImagen, imagenFallo] = useState(false);
-  const [modo, cambiarModo] = useState("inspeccion");
-  const [claseCarga, cambiarClase] = useState("");
   const [autoRegistro, cambiarAutoRegistro] = useState(true);
   const [visible, confirmarVisible] = useState(false);
   const ultimoAutoConfirmado = useRef<string | null>(null);
@@ -75,21 +73,19 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
       if (op.tipo === "detener") return api("/vision/detener", json("POST", {}));
       if (op.tipo === "recalibrar") {
         const idActivo = estado.data?.contexto?.pedidoId ?? pedidoId;
-        const modoActivo = estado.data?.contexto?.modo ?? modo;
         await api("/vision/detener", json("POST", {}));
-        return api("/vision/iniciar", json("POST", { pedidoId: idActivo, roi: op.nuevoRoi ?? roi, modo: modoActivo, claseCarga }));
+        return api("/vision/iniciar", json("POST", { pedidoId: idActivo, roi: op.nuevoRoi ?? roi, modo: "inspeccion" }));
       }
-      return api("/vision/iniciar", json("POST", { pedidoId, roi: op.nuevoRoi ?? roi, modo, claseCarga }));
+      return api("/vision/iniciar", json("POST", { pedidoId, roi: op.nuevoRoi ?? roi, modo: "inspeccion" }));
     },
     onMutate: () => { confirmarVisible(false); confirmar.reset(); ultimoAutoConfirmado.current = null; },
     onSuccess: () => { cliente.removeQueries({ queryKey: ["observacion"] }); void cliente.invalidateQueries({ queryKey: ["estacion"] }); },
   });
 
   const disponibles = pedidos.filter(p =>
-    p.estado === (modo === "carga" ? "Medido" : "EnPreparacion") && (esAdmin || p.operadorId === usuario.id));
+    p.estado === "EnPreparacion" && (esAdmin || p.operadorId === usuario.id));
   const actual = pedidos.find(p => p.id === (estado.data?.contexto?.pedidoId ?? pedidoId));
   const dato = observacion.data;
-  const modoActual = estado.data?.contexto?.modo ?? modo;
   const reciente = !!dato && Date.now() - Date.parse(dato.instanteUtc) < 2500;
 
   const esperados: Record<string, number> = {};
@@ -110,11 +106,11 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
   );
 
   useEffect(() => {
-    if (!autoRegistro || modoActual !== "inspeccion" || !coincideExacto || !actual || actual.estado !== "EnPreparacion") return;
+    if (!autoRegistro || !coincideExacto || !actual || actual.estado !== "EnPreparacion") return;
     if (confirmar.isPending || ultimoAutoConfirmado.current === actual.id) return;
     ultimoAutoConfirmado.current = actual.id;
     confirmar.mutate(true);
-  }, [autoRegistro, modoActual, coincideExacto, actual, confirmar]);
+  }, [autoRegistro, coincideExacto, actual, confirmar]);
 
   const coordNormalizada = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = marcoRef.current?.getBoundingClientRect();
@@ -135,15 +131,9 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
 
     <section className="tarjeta" style={{ padding: "1rem 1.2rem", marginBottom: "1rem" }}>
       <div className="barra-estacion">
-        <label>Modo
-          <select value={modoActual} disabled={estado.data?.camara.activa} onChange={e => { cambiarModo(e.target.value); elegir(""); confirmar.reset(); }}>
-            <option value="inspeccion">Inspección (Paso 2)</option>
-            <option value="carga">Cruce de carga (Paso 5)</option>
-          </select>
-        </label>
-        <label>Pedido {modo === "carga" ? "medido" : "en preparación"}
+        <label>Pedido en preparación
           <select value={pedidoId} onChange={e => elegir(e.target.value)} disabled={estado.data?.camara.activa}>
-            <option value="">{disponibles.length ? "Seleccionar pedido…" : "Sin pedidos disponibles"}</option>
+            <option value="">{disponibles.length ? "Seleccionar pedido…" : "Sin pedidos en preparación"}</option>
             {disponibles.map(p => <option key={p.id} value={p.id}>{p.referencia} — {p.destinatario}</option>)}
           </select>
         </label>
@@ -166,13 +156,6 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
             <input type="checkbox" checked={autoRegistro} onChange={e => cambiarAutoRegistro(e.target.checked)} />
             Auto-verificar al coincidir (dispara trigger al celular)
           </label>
-          {modo === "carga" && (
-            <select aria-label="Clase de caja" style={{ width: 170, padding: ".4rem .6rem" }}
-              value={claseCarga} disabled={estado.data?.camara.activa} onChange={e => cambiarClase(e.target.value)}>
-              <option value="">Clase de caja…</option>
-              {estado.data?.modelo?.clases.map(c => <option key={c}>{c}</option>)}
-            </select>
-          )}
         </div>
         <div className="acciones">
           {estado.data?.modelo && <span className="etiqueta">{estado.data.modelo.version}</span>}
@@ -277,9 +260,6 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
                 Zona de caja · cuenta si el centro está dentro
               </span>
             </div>
-            {modoActual === "carga" && (
-              <div style={{ position: "absolute", top: 0, bottom: 0, left: "50%", borderLeft: "3px dashed #f59e0b", pointerEvents: "none" }} />
-            )}
           </div>
         ) : (
           <div className="vacio" style={{ padding: "3rem 1.5rem" }}>
@@ -306,11 +286,6 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
           </p>
         )}
         {dato?.motivoPendiente && <p className="aviso">{dato.motivoPendiente}</p>}
-        {modoActual === "carga" && (
-          <p style={{ marginBottom: ".75rem" }}>
-            Cruces netos: <strong className="num">{dato?.neto ?? 0}</strong> {dato?.bloqueado ? "· Bloqueado por ambigüedad" : ""}
-          </p>
-        )}
 
         {!actual ? (
           <p className="secundario">Selecciona un pedido en la barra superior para ver los productos requeridos.</p>
@@ -352,9 +327,9 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
               Confirmo visibilidad dentro de la caja.
             </label>
             <button className="primario" style={{ width: "100%" }}
-              disabled={!visible || !reciente || confirmar.isPending || !actual || !["EnPreparacion", "Medido"].includes(actual.estado)}
+              disabled={!visible || !reciente || confirmar.isPending || !actual || actual.estado !== "EnPreparacion"}
               onClick={() => confirmar.mutate(visible)}>
-              {modoActual === "carga" ? "Registrar cruce de carga" : "Guardar inspección y evidencia"}
+              Guardar inspección y evidencia
             </button>
           </div>
         )}
