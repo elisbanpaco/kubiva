@@ -29,7 +29,7 @@ public static class Inicializador
             var organizacion = await datos.Organizaciones.SingleOrDefaultAsync();
             if (organizacion is null)
             {
-                organizacion = new Organizacion { Nombre = "CargoProof local" };
+                organizacion = new Organizacion { Nombre = "Kubiva local" };
                 datos.Organizaciones.Add(organizacion);
                 await datos.SaveChangesAsync();
             }
@@ -49,25 +49,65 @@ public static class Inicializador
                     Sku = sku, Nombre = nombre, EsDemo = true });
             await datos.SaveChangesAsync();
         }
-        await SembrarElectronicaAsync(datos, admin);
+        await SembrarCatalogoCocoAsync(datos, admin);
         await transaccion.CommitAsync();
     }
 
-    private static async Task SembrarElectronicaAsync(ContextoBaseDatos datos, Usuario admin)
+    private static async Task SembrarCatalogoCocoAsync(ContextoBaseDatos datos, Usuario admin)
     {
         var orgId = admin.OrganizacionId;
-        var catalogoBase = new (string Sku, string Nombre, string? Clase)[]
+
+        // Limpiar pedido y SKUs antiguos que no existen en el modelo YOLOX-s COCO.
+        var skusObsoletos = new[] { "ELEC-AUD-001", "ELEC-USB-001", "ELEC-CAR-001" };
+        var pedidoObsoleto = await datos.Pedidos.IgnoreQueryFilters()
+            .Include(x => x.Lineas)
+            .SingleOrDefaultAsync(x => x.OrganizacionId == orgId && x.Referencia == "PED-ELEC-005");
+        if (pedidoObsoleto is { Estado: EstadoPedido.Creado })
         {
+            datos.Pedidos.Remove(pedidoObsoleto);
+            await datos.SaveChangesAsync();
+        }
+        var productosObsoletos = await datos.Productos.IgnoreQueryFilters()
+            .Where(x => x.OrganizacionId == orgId && skusObsoletos.Contains(x.Sku))
+            .ToListAsync();
+        foreach (var obsoleto in productosObsoletos)
+        {
+            var enUso = await datos.DetallesPedido.IgnoreQueryFilters().AnyAsync(d => d.ProductoId == obsoleto.Id);
+            if (enUso) obsoleto.Activo = false;
+            else datos.Productos.Remove(obsoleto);
+        }
+        if (productosObsoletos.Count > 0) await datos.SaveChangesAsync();
+
+        // Todos los productos sembrados corresponden 1:1 a clases reales de YOLOX-s (COCO 2017).
+        var catalogoBase = new (string Sku, string Nombre, string Clase)[]
+        {
+            // Tecnología y escritorio
             ("ELEC-CEL-001", "Smartphone Samsung Galaxy A55", "cell phone"),
             ("ELEC-MOU-001", "Mouse inalámbrico Logitech MX", "mouse"),
             ("ELEC-TEC-001", "Teclado mecánico compacto 65%", "keyboard"),
             ("ELEC-LAP-001", "Laptop Lenovo ThinkPad 14\"", "laptop"),
-            ("ELEC-CTR-001", "Control remoto Smart TV / Hub", "remote"),
+            ("ELEC-CTR-001", "Control remoto Smart TV", "remote"),
             ("ELEC-MON-001", "Monitor portátil USB-C 15.6\"", "tv"),
-            ("ELEC-REL-001", "Smartwatch deportivo GPS", "clock"),
-            ("ELEC-AUD-001", "Audífonos inalámbricos Bluetooth ANC", null),
-            ("ELEC-USB-001", "Cable USB-C carga rápida 100W (2m)", null),
-            ("ELEC-CAR-001", "Cargador GaN 65W doble puerto", null),
+            ("ELEC-REL-001", "Reloj de escritorio digital", "clock"),
+            // Librería, oficina y accesorios
+            ("OFIC-TIJ-001", "Tijera metálica de oficina", "scissors"),
+            ("OFIC-LIB-001", "Libro / Cuaderno empastado", "book"),
+            ("OFIC-MOC-001", "Mochila ejecutiva impermeable", "backpack"),
+            ("OFIC-BOL-001", "Bolso de mano organizador", "handbag"),
+            ("OFIC-PAR-001", "Paraguas plegable compacto", "umbrella"),
+            // Hogar, bebidas y bazar
+            ("HOG-BOT-001", "Botella de agua / bebida 600 ml", "bottle"),
+            ("HOG-TAZ-001", "Taza cerámica / vaso térmico", "cup"),
+            ("HOG-BOL-001", "Tazón / Bowl de cocina", "bowl"),
+            ("HOG-TEN-001", "Tenedor de acero inoxidable", "fork"),
+            ("HOG-CUC-001", "Cuchara de acero inoxidable", "spoon"),
+            ("HOG-CUH-001", "Cuchillo de mesa inoxidable", "knife"),
+            ("HOG-CEP-001", "Cepillo dental ergonómico", "toothbrush"),
+            ("HOG-PEL-001", "Peluche de regalo clásico", "teddy bear"),
+            // Frutas / abarrotes (muy alta precisión en COCO)
+            ("FRUT-MAN-001", "Manzana roja fresca", "apple"),
+            ("FRUT-PLA-001", "Plátano de seda", "banana"),
+            ("FRUT-NAR-001", "Naranja de mesa", "orange"),
         };
 
         var existentes = await datos.Productos.IgnoreQueryFilters()
@@ -106,8 +146,12 @@ public static class Inicializador
                 [("ELEC-LAP-001", 1), ("ELEC-MOU-001", 1)]),
             ("PED-ELEC-004", "Cliente Juan Quispe", EstadoPedido.EnPreparacion,
                 [("ELEC-CEL-001", 2)]),
-            ("PED-ELEC-005", "Laboratorio Electrónica Sur", EstadoPedido.Creado,
-                [("ELEC-AUD-001", 1), ("ELEC-USB-001", 2), ("ELEC-CAR-001", 1)]),
+            ("PED-OFIC-001", "Librería y Papelería Central", EstadoPedido.EnPreparacion,
+                [("OFIC-TIJ-001", 1), ("OFIC-LIB-001", 1), ("HOG-BOT-001", 1)]),
+            ("PED-HOG-001", "Bazar Comercial Andino", EstadoPedido.EnPreparacion,
+                [("HOG-BOT-001", 1), ("HOG-TAZ-001", 1)]),
+            ("PED-FRUT-001", "Minimarket Plaza Sur", EstadoPedido.Creado,
+                [("FRUT-MAN-001", 1), ("FRUT-PLA-001", 1), ("HOG-BOT-001", 1)]),
             ("PED-ELEC-006", "Comercial Andina Tech", EstadoPedido.Creado,
                 [("ELEC-MON-001", 1), ("ELEC-CTR-001", 1), ("ELEC-REL-001", 1)]),
         };
