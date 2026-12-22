@@ -154,15 +154,21 @@ def main():
 
     runtime_local = RAIZ / ".herramientas/dotnet" / ("dotnet.exe" if os.name == "nt" else "dotnet")
     runtime = str(runtime_local) if runtime_local.exists() else shutil.which("dotnet")
+    uvicorn_venv = RAIZ / "servicios/vision/.venv" / ("Scripts/uvicorn.exe" if os.name == "nt" else "bin/uvicorn")
+    comando_vision = (
+        [str(uvicorn_venv), "main:app", "--host", "127.0.0.1", "--port", "8001", "--workers", "1"]
+        if uvicorn_venv.exists()
+        else [shutil.which("uv"), "run", "--frozen", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8001", "--workers", "1"]
+    )
+    pasos_vision = [] if uvicorn_venv.exists() else [lambda: ejecutar(["uv", "sync", "--frozen"], RAIZ / "servicios/vision", entorno)]
 
+    # Iniciar Visión primero para que rostro e inspección respondan desde el primer segundo de la API.
     servicios = [
+        ("Visión", ["http://127.0.0.1:8001/salud"],
+         pasos_vision, comando_vision, "servicios/vision", "http://127.0.0.1:8001/salud"),
         ("API", ["http://127.0.0.1:5050/salud/listo"],
          [lambda: ejecutar(["dotnet", "build", "servicios/api", "--nologo"], RAIZ, entorno)],
          [runtime, "bin/Debug/net10.0/CargoProof.Api.dll"], "servicios/api", "http://127.0.0.1:5050/salud/listo"),
-        ("Visión", ["http://127.0.0.1:8001/salud"],
-         [lambda: ejecutar(["uv", "sync", "--frozen"], RAIZ / "servicios/vision", entorno)],
-         [shutil.which("uv"), "run", "--frozen", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8001", "--workers", "1"],
-         "servicios/vision", "http://127.0.0.1:8001/salud"),
         ("Web", [f"http://{ip}:3000", "http://127.0.0.1:3000"],
          [lambda: ejecutar(["pnpm", "install", "--frozen-lockfile"], RAIZ / "aplicaciones/web", entorno),
           lambda: ejecutar(["pnpm", "build"], RAIZ / "aplicaciones/web", entorno)],
