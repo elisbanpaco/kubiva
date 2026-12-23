@@ -57,7 +57,7 @@ class Api {
     await almacenamiento.write(key: 'origen', value: base);
   }
 
-  Future<void> registrarConRostro(
+  Future<String> registrarConRostro(
     String origen, {
     required String nombre,
     required String correo,
@@ -78,10 +78,12 @@ class Api {
         'consentimiento': true,
       },
     );
-    token = respuesta['accessToken'];
-    await almacenamiento.write(key: 'sesion', value: token);
     await almacenamiento.write(key: 'origen', value: base);
     await almacenamiento.write(key: 'correo', value: correo);
+    if (respuesta is Map && respuesta['mensaje'] is String) {
+      return respuesta['mensaje'] as String;
+    }
+    return 'Cuenta y rostro registrados. Ahora inicia sesión para ingresar.';
   }
 
   Future<dynamic> solicitar(

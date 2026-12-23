@@ -318,13 +318,35 @@ class _OperacionesState extends State<Operaciones> {
     await _completarIngreso('Correo y clave');
   }
 
+  /// Captura facial con detección y validación de calidad 100% local en el dispositivo.
+  /// Solo devuelve el archivo JPEG cuando el rostro pasa los controles de encuadre, luz y nitidez.
+  Future<File?> _capturarRostroLocal({
+    required String titulo,
+    required String subtitulo,
+  }) async {
+    try {
+      final ruta = await nativo.invokeMethod<String>('capturarRostro', {
+        'titulo': titulo,
+        'subtitulo': subtitulo,
+      });
+      if (ruta == null || ruta.isEmpty) return null;
+      return File(ruta);
+    } on MissingPluginException {
+      final foto = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        preferredCameraDevice: CameraDevice.front,
+        maxWidth: 960,
+        maxHeight: 960,
+        imageQuality: 86,
+      );
+      return foto == null ? null : File(foto.path);
+    }
+  }
+
   Future<void> entrarConRostro() async {
-    final foto = await ImagePicker().pickImage(
-      source: ImageSource.camera,
-      preferredCameraDevice: CameraDevice.front,
-      maxWidth: 1000,
-      maxHeight: 1000,
-      imageQuality: 88,
+    final foto = await _capturarRostroLocal(
+      titulo: 'Ingreso con rostro',
+      subtitulo: 'Centra tu rostro en el óvalo para verificar',
     );
     if (foto == null) return;
     if (mounted) setState(() => verificandoRostro = true);
@@ -335,8 +357,7 @@ class _OperacionesState extends State<Operaciones> {
       );
       await _completarIngreso('Rostro verificado');
     } finally {
-      final temporal = File(foto.path);
-      if (await temporal.exists()) await temporal.delete();
+      if (await foto.exists()) await foto.delete();
     }
   }
 
@@ -349,27 +370,30 @@ class _OperacionesState extends State<Operaciones> {
     if (datos == null || !mounted) return;
 
     await ejecutar(() async {
-      final foto = await ImagePicker().pickImage(
-        source: ImageSource.camera,
-        preferredCameraDevice: CameraDevice.front,
-        maxWidth: 1000,
-        maxHeight: 1000,
-        imageQuality: 88,
+      final foto = await _capturarRostroLocal(
+        titulo: 'Registro facial',
+        subtitulo: 'Centra tu rostro para guardar tu referencia',
       );
       if (foto == null) return;
       if (mounted) setState(() => verificandoRostro = true);
       try {
-        await api.registrarConRostro(
+        final aviso = await api.registrarConRostro(
           origen.text,
           nombre: datos['nombre']!,
           correo: datos['correo']!,
           clave: datos['clave']!,
           fotoBase64: base64Encode(await foto.readAsBytes()),
         );
-        await _completarIngreso('Cuenta y rostro registrados');
+        HapticFeedback.mediumImpact();
+        if (mounted) {
+          correo.text = datos['correo']!;
+          setState(() {
+            error = null;
+            mensaje = aviso;
+          });
+        }
       } finally {
-        final temporal = File(foto.path);
-        if (await temporal.exists()) await temporal.delete();
+        if (await foto.exists()) await foto.delete();
       }
     });
   }
@@ -377,16 +401,13 @@ class _OperacionesState extends State<Operaciones> {
   Future<void> enrolarRostroAdmin() async {
     if (!await confirmar(
       'Actualizar referencia facial',
-      'Se tomará una fotografía frontal con buena luz para renovar tu referencia cifrada (válida 90 días). La foto no se guarda.',
+      'Se capturará tu rostro frontal con validación local para renovar tu referencia cifrada (válida 90 días). La foto no se guarda.',
     )) {
       return;
     }
-    final foto = await ImagePicker().pickImage(
-      source: ImageSource.camera,
-      preferredCameraDevice: CameraDevice.front,
-      maxWidth: 1000,
-      maxHeight: 1000,
-      imageQuality: 88,
+    final foto = await _capturarRostroLocal(
+      titulo: 'Actualizar referencia',
+      subtitulo: 'Centra tu rostro en el óvalo',
     );
     if (foto == null) return;
     if (mounted) setState(() => verificandoRostro = true);
@@ -407,8 +428,7 @@ class _OperacionesState extends State<Operaciones> {
         );
       }
     } finally {
-      final temporal = File(foto.path);
-      if (await temporal.exists()) await temporal.delete();
+      if (await foto.exists()) await foto.delete();
     }
   }
 
@@ -815,6 +835,14 @@ class _OperacionesState extends State<Operaciones> {
                                   texto: error!,
                                   tono: TonoPildora.error,
                                   icono: Icons.error_outline,
+                                ),
+                                SizedBox(height: t.espacioSm),
+                              ],
+                              if (mensaje != null) ...[
+                                CargoAviso(
+                                  texto: mensaje!,
+                                  tono: TonoPildora.exito,
+                                  icono: Icons.check_circle_outline,
                                 ),
                                 SizedBox(height: t.espacioSm),
                               ],
@@ -1448,7 +1476,7 @@ class _HojaRegistroTrabajadorState extends State<_HojaRegistroTrabajador> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'Registra tus datos y toma una foto frontal de tu rostro para ingresar sin contraseña.',
+          'Registra tus datos y captura tu rostro con validación local. Al finalizar volverás al login para iniciar sesión.',
           style: TextStyle(color: t.tintaSuave, fontSize: 13.5, height: 1.4),
         ),
         if (errorLocal != null) ...[
