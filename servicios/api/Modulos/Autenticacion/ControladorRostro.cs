@@ -87,9 +87,15 @@ public sealed class ControladorRostro(ContextoBaseDatos datos, IHttpClientFactor
         await datos.SaveChangesAsync(ct);
         await tx.CommitAsync();
 
-        acceso.AuthenticationScheme = IdentityConstants.BearerScheme;
-        await acceso.SignInAsync(usuario, isPersistent: false);
-        return new EmptyResult();
+        // El registro guarda los datos y la referencia facial, pero no otorga sesión automática.
+        return StatusCode(StatusCodes.Status201Created, new
+        {
+            registrado = true,
+            usuarioId = usuario.Id,
+            nombre = usuario.Nombre,
+            correo = usuario.Email,
+            mensaje = "Cuenta y rostro registrados. Inicia sesión para ingresar.",
+        });
     }
 
     [AllowAnonymous, HttpPost("login")]
