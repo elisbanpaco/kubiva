@@ -70,8 +70,11 @@ class FuenteCamara:
             if not camara.isOpened():
                 raise ValueError("No se pudo abrir la fuente. Revise conexión, índice, backend y permisos.")
             if not self.configuracion.es_demo:
+                # Forzar MJPG en webcams USB evita caer en YUYV sin comprimir (5-10 FPS en V4L2).
+                camara.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
                 camara.set(cv2.CAP_PROP_FRAME_WIDTH, self.configuracion.ancho)
                 camara.set(cv2.CAP_PROP_FRAME_HEIGHT, self.configuracion.alto)
+                camara.set(cv2.CAP_PROP_FPS, 30)
                 camara.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             fps = camara.get(cv2.CAP_PROP_FPS)
             pausa = 1 / fps if self.configuracion.es_demo and 0 < fps <= 240 else 1 / 30

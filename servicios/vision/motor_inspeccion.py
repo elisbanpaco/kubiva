@@ -90,27 +90,60 @@ class MotorInspeccion:
                 raise ValueError(self.error or self.error_modelo or "No hay observación reciente.")
             return self.resultado[0]
 
+    @staticmethod
+    def _codificar_jpeg(imagen, calidad: int = 75) -> bytes:
+        escala = min(1., 960 / imagen.shape[1], 720 / imagen.shape[0])
+        if escala < 1:
+            imagen = cv2.resize(imagen, (int(imagen.shape[1] * escala), int(imagen.shape[0] * escala)))
+        correcto, jpg = cv2.imencode(".jpg", imagen, [cv2.IMWRITE_JPEG_QUALITY, calidad])
+        if not correcto or jpg.nbytes > 1_000_000:
+            raise ValueError("No se pudo codificar la previsualización dentro del límite.")
+        return jpg.tobytes()
+
     def fotograma(self, organizacion_id: str):
         with self.datos:
             self._verificar_organizacion(organizacion_id)
             ultimo = self.camara.obtener()
         if ultimo is None or monotonic() - ultimo[3] > 2:
             raise ValueError("No hay imagen reciente de la cámara.")
-        _, imagen, _, _ = ultimo
-        escala = min(1., 960 / imagen.shape[1], 720 / imagen.shape[0])
-        if escala < 1:
-            imagen = cv2.resize(imagen, (int(imagen.shape[1] * escala), int(imagen.shape[0] * escala)))
-        correcto, jpg = cv2.imencode(".jpg", imagen, [cv2.IMWRITE_JPEG_QUALITY, 75])
-        if not correcto or jpg.nbytes > 1_000_000:
-            raise ValueError("No se pudo codificar la previsualización dentro del límite.")
-        return jpg.tobytes()
+        return self._codificar_jpeg(ultimo[1], calidad=75)
+
+    def generar_mjpeg(self, organizacion_id: str, fps_objetivo: float = 20.0):
+        """Stream MJPEG en vivo sincronizado con la cámara para evitar polling lento en la web."""
+        self.verificar_organizacion(organizacion_id)
+        secuencia = -1
+        intervalo = 1.0 / max(1.0, fps_objetivo)
+        while not self.parar.is_set():
+            inicio = monotonic()
+            ultimo = self.camara.obtener(secuencia, espera=0.5)
+            if ultimo is None:
+                if not self.camara.estado()["activa"]:
+                    break
+                continue
+            secuencia, imagen, _, _ = ultimo
+            try:
+                jpg = self._codificar_jpeg(imagen, calidad=70)
+            except ValueError:
+                continue
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n"
+                b"Content-Length: " + str(len(jpg)).encode("ascii") + b"\r\n\r\n"
+                + jpg + b"\r\n"
+            )
+            espera = intervalo - (monotonic() - inicio)
+            if espera > 0:
+                self.parar.wait(espera)
 
     def evidencia(self, organizacion_id: str):
         with self.datos:
             self._verificar_organizacion(organizacion_id)
             if self.resultado is None or monotonic() - self.resultado[1] > 2 or self.imagen_resultado is None:
                 raise ValueError("No hay evidencia reciente. Mantenga la escena visible.")
-            return {"observacion": self.resultado[0], "fotoBase64": base64.b64encode(self.imagen_resultado).decode("ascii")}
+            observacion = self.resultado[0]
+            imagen = self.imagen_resultado
+        jpg = self._codificar_jpeg(imagen, calidad=78)
+        return {"observacion": observacion, "fotoBase64": base64.b64encode(jpg).decode("ascii")}
 
     def _inferir(self):
         secuencia = -1
@@ -142,12 +175,8 @@ class MotorInspeccion:
                         "secuencia": secuencia, "instanteUtc": instante, "esDemo": self.configuracion.es_demo,
                         "versionModelo": self.detector.modelo.version, "inferenciaMs": round(duracion * 1000, 1)})
                     with self.datos:
-                        escala = min(1., 960 / imagen.shape[1], 720 / imagen.shape[0])
-                        evidencia = cv2.resize(imagen, (int(imagen.shape[1] * escala), int(imagen.shape[0] * escala)))
-                        correcto, jpg = cv2.imencode(".jpg", evidencia, [cv2.IMWRITE_JPEG_QUALITY, 75])
-                        if not correcto or jpg.nbytes > 1_000_000:
-                            raise ValueError("No se pudo preparar evidencia.")
-                        self.imagen_resultado = jpg.tobytes()
+                        # Guardar el frame en memoria y comprimir JPEG solo cuando se solicite /evidencia.
+                        self.imagen_resultado = imagen
                         self.resultado = resultado, reloj
                 except Exception:
                     with self.datos:

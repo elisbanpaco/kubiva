@@ -6,6 +6,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, model_validator
 
@@ -140,6 +141,19 @@ def detener(organizacion: Annotated[str, Depends(verificar_organizacion)]):
 def fotograma(organizacion: Annotated[str, Depends(verificar_organizacion)]):
     try:
         return Response(app.state.motor.fotograma(organizacion), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.get("/camara/stream", dependencies=privado)
+def stream(organizacion: Annotated[str, Depends(verificar_organizacion)]):
+    try:
+        app.state.motor.verificar_organizacion(organizacion)
+        return StreamingResponse(
+            app.state.motor.generar_mjpeg(organizacion),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
 
