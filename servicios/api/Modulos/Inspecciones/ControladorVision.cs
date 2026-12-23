@@ -28,6 +28,51 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
     [HttpGet("fotograma"), EnableRateLimiting("previsualizacion")]
     public Task<IActionResult> Fotograma(CancellationToken ct) => Solicitar(HttpMethod.Get, "camara/fotograma", null, ct);
 
+    [HttpGet("stream")]
+    public async Task Stream(CancellationToken ct)
+    {
+        var secreto = configuracion["Vision:Secreto"];
+        if (string.IsNullOrWhiteSpace(secreto) || secreto.Length < 32)
+        {
+            Response.StatusCode = 503;
+            return;
+        }
+        using var solicitud = new HttpRequestMessage(HttpMethod.Get, "camara/stream");
+        solicitud.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secreto);
+        solicitud.Headers.Add("X-Organizacion-Id", datos.OrganizacionActual.ToString());
+        try
+        {
+            using var respuesta = await clientes.CreateClient("vision-stream")
+                .SendAsync(solicitud, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!respuesta.IsSuccessStatusCode)
+            {
+                Response.StatusCode = (int)respuesta.StatusCode;
+                return;
+            }
+            Response.StatusCode = 200;
+            Response.ContentType = respuesta.Content.Headers.ContentType?.ToString()
+                ?? "multipart/x-mixed-replace; boundary=frame";
+            Response.Headers.CacheControl = "no-store";
+            Response.Headers["X-Accel-Buffering"] = "no";
+            await using var origen = await respuesta.Content.ReadAsStreamAsync(ct);
+            var buffer = new byte[16 * 1024];
+            int leidos;
+            while ((leidos = await origen.ReadAsync(buffer.AsMemory(0, buffer.Length), ct)) > 0)
+            {
+                await Response.Body.WriteAsync(buffer.AsMemory(0, leidos), ct);
+                await Response.Body.FlushAsync(ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Cliente web cerró la vista o detuvo la cámara.
+        }
+        catch (HttpRequestException)
+        {
+            if (!Response.HasStarted) Response.StatusCode = 503;
+        }
+    }
+
     [HttpPost("iniciar")]
     public async Task<IActionResult> Iniciar(IniciarEstacion entrada, CancellationToken ct)
     {

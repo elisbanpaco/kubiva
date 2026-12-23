@@ -56,6 +56,11 @@ builder.Services.AddHttpClient("vision", cliente =>
     cliente.BaseAddress = new Uri(builder.Configuration["Vision:Url"] ?? "http://127.0.0.1:8001/");
     cliente.Timeout = TimeSpan.FromSeconds(8);
 });
+builder.Services.AddHttpClient("vision-stream", cliente =>
+{
+    cliente.BaseAddress = new Uri(builder.Configuration["Vision:Url"] ?? "http://127.0.0.1:8001/");
+    cliente.Timeout = Timeout.InfiniteTimeSpan;
+});
 builder.Services.AddRateLimiter(opciones =>
 {
     opciones.RejectionStatusCode = 429;

@@ -60,7 +60,7 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
     queryKey: ["observacion", estado.data?.sesionId],
     queryFn: () => api<Observacion>("/vision/observacion"),
     enabled: !!estado.data?.camara.activa && !!estado.data.modelo,
-    refetchInterval: 800,
+    refetchInterval: 250,
   });
   const confirmar = useMutation({
     mutationFn: (contenidoVisible: boolean) => api<{ mensaje: string; estado?: string }>("/vision/confirmar", json("POST", {
@@ -230,8 +230,8 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
               </span>
             </div>
             <img
-              src={`/api/vision/fotograma?secuencia=${estado.data.camara.secuencia}`}
-              alt="Vista cenital de la estación de inspección"
+              src={`/api/vision/stream?sesion=${encodeURIComponent(estado.data.sesionId ?? "activa")}`}
+              alt="Vista cenital en vivo de la estación de inspección"
               draggable={false}
               onError={() => imagenFallo(true)}
               onLoad={() => imagenFallo(false)}
