@@ -35,11 +35,11 @@ En almacenes pequeños y medianos, los errores al armar pedidos, la falta de evi
 
 | Sin Kubiva | Con Kubiva |
 |---|---|
-| Conteo manual propenso a olvidos o productos cambiados | **Conteo automático con cámara USB (YOLOX-s)** que bloquea cajas incompletas |
+| Conteo manual propenso a olvidos o productos cambiados | **Conteo automático en video MJPEG en vivo (YOLOX-s + tracker híbrido)** que bloquea cajas incompletas |
 | Sin prueba real de qué salió en cada caja | **Foto JPEG + registro de inspección** guardados por cada pedido |
-| Acceso lento o compartido entre trabajadores | **Identificación facial 1:N sin escribir correo** (YuNet + SFace, sin guardar fotos) |
+| Acceso lento o compartido entre trabajadores | **Identificación facial 1:N con detección en vivo** (YuNet + SFace, sin guardar fotos) |
 | Medidas estimadas a ojo o sin registrar volumen | **Medición universal desde el celular:** ARCore Depth 3D, 2 fotos con ArUco o cinta en cm |
-| Cero visibilidad de tiempos activos o cuellos de botella | **Dashboard con mapa de calor en vivo** y control de pausa para recesos |
+| Cero visibilidad de tiempos activos o cuellos de botella | **Mapa de calor térmico 2D por cámara fija** (trayectorias y zonas) + **tracking GPS móvil** en vivo |
 
 ---
 
@@ -47,10 +47,10 @@ En almacenes pequeños y medianos, los errores al armar pedidos, la falta de evi
 
 | Paso | Dónde ocurre | Qué hace el usuario |
 |---|---|---|
-| **1. Acceso biométrico y turno en vivo** | **App Android** | El trabajador crea su cuenta con rostro o ingresa en 2 segundos sin escribir correo. El sistema valida iluminación, encuadre y nitidez, e inicia automáticamente el tracking de turno. |
+| **1. Acceso biométrico y turno en vivo** | **App Android** | Flujos separados de **registro facial** e **ingreso 1:N en 2 segundos** (sin escribir correo) con detección facial local en vivo que valida iluminación, encuadre y nitidez. Al iniciar sesión activa el tracking de turno con opción de pausa. |
 | **2. Catálogo IA y pedidos** | **Panel Web** | Incluye **23 productos pre-cargados** mapeados 1:1 a clases reales de COCO (celular, mouse, teclado, tijera, libro, botella, taza, manzana, etc.). El administrador asigna cada pedido (`1 pedido = 1 caja`). |
-| **3. Estación de inspección IA** | **Web + Cámara USB** | El operario coloca los productos dentro de la zona de caja (ROI). YOLOX-s verifica las cantidades en tiempo real; tras 5 lecturas estables, guarda la evidencia JPEG y envía un **aviso en tiempo real al celular**. |
-| **4. Medición universal y Mapa de Calor** | **Android + Web Admin** | El operario mide la caja con **ARCore Depth**, con **2 fotos + marcador ArUco (`10×10 cm`)** (para celulares sin ARCore) o con **cajas estándar**. El administrador ve el avance, las evidencias y el **mapa de calor en vivo**. |
+| **3. Estación de inspección IA** | **Web + Cámara USB** | Video **MJPEG en vivo** con **tracker híbrido de objetos** (reconocimiento directo en ROI o *mostrar y soltar* con bloqueo de clase) y selector multicámara. Tras lecturas estables, guarda la evidencia JPEG y envía un **aviso en tiempo real al celular**. |
+| **4. Medición universal y Mapas de Calor** | **Android + Web Admin** | El operario mide la caja con **ARCore Depth**, **2 fotos + marcador ArUco (`10×10 cm`)** o **cajas estándar**. El administrador monitorea en vivo el **mapa de calor térmico 2D, trayectorias y permanencia por zonas** (cámara fija independiente) junto al **tracking GPS móvil**. |
 
 ---
 
@@ -58,11 +58,12 @@ En almacenes pequeños y medianos, los errores al armar pedidos, la falta de evi
 
 ```mermaid
 flowchart LR
-  Web["Panel Web\nNext.js 16 · :3000"] -->|/api/* cookies + CSRF| Api["API Central\nASP.NET Core .NET 10 · :5050"]
+  Web["Panel Web\nNext.js 16 · :3000"] -->|/api/* cookies + CSRF + MJPEG| Api["API Central\nASP.NET Core .NET 10 · :5050"]
   Movil["App Android\nFlutter + ARCore / ArUco"] -->|REST Bearer + SSE| Api
   Api -->|EF Core| Db[("PostgreSQL 17\n+ PostGIS · :5434")]
   Api -->|HTTP + Secreto interno| Vision["Motor de Visión\nPython · FastAPI · :8001"]
-  Vision --> Cam["Cámara USB\nYOLOX-s ONNX"]
+  Vision --> Cam["Estación · Cámara USB\nYOLOX-s + Tracker objetos"]
+  Vision --> Pers["Personal · Cámara fija\nMapa de calor 2D + Zonas"]
   Vision --> Face["Biometría 1:N\nYuNet + SFace"]
   Vision --> Aruco["Medición Foto\nOpenCV ArUco"]
 ```
@@ -77,7 +78,7 @@ app-vision-artificial/
 │   └── movil/            # App Flutter Android + actividad nativa Kotlin/ARCore
 ├── servicios/
 │   ├── api/              # API .NET 10, Identity, Data Protection, EF Core y auditoría
-│   └── vision/           # FastAPI + OpenCV + ONNX Runtime (YOLOX, YuNet, SFace, ArUco)
+│   └── vision/           # FastAPI + OpenCV + ONNX Runtime (MJPEG, YOLOX, trackers, YuNet/SFace, ArUco)
 ├── aprendizaje/          # Descargadores oficiales de modelos ONNX open-source
 ├── documentacion/        # Arquitectura detallada y notas del MVP local
 ├── compose.yaml          # PostgreSQL 17 + PostGIS en Docker
@@ -93,7 +94,7 @@ app-vision-artificial/
 ### Requisitos
 - **Docker Engine** (`docker --context default`) · **.NET 10 SDK** (runtime `10.0.16+`) · **Node.js 24** + **pnpm 12** · **Python 3.13** + **uv**
 - *(Opcional para app móvil)* **Flutter SDK** + **Android SDK** + teléfono Android *(ARCore no es obligatorio)*
-- *(Opcional para inspección IA)* **Cámara USB** o webcam conectada a la PC
+- *(Opcional para inspección IA y mapa de calor por cámara)* **1 o 2 cámaras USB / webcam** conectadas a la PC *(permite operar la estación de inspección y el monitor de personal en simultáneo)*
 
 ### 1. Generar configuración local (`.env`)
 Crea credenciales locales aleatorias y la cuenta administradora inicial (`admin@cargoproof.local`):
