@@ -11,14 +11,24 @@ using CargoProof.Api.Modulos.Logistica;
 
 namespace CargoProof.Api.Modulos.Inspecciones;
 
+public sealed record ZonaPersonalDto(
+    [Required, StringLength(40, MinimumLength = 1)] string Id,
+    [Required, StringLength(40, MinimumLength = 1)] string Nombre,
+    [Required, MinLength(4), MaxLength(4)] double[] Rect);
+public sealed record IniciarPersonalEstacion(List<ZonaPersonalDto>? Zonas = null, string? Fuente = null);
+public sealed record ActualizarZonasPersonal(List<ZonaPersonalDto> Zonas);
+
 public sealed record IniciarEstacion(Guid PedidoId, [Required, MinLength(4), MaxLength(4)] double[] Roi,
-    string Modo = "inspeccion", string ClaseCarga = "", double Linea = .5);
+    string Modo = "inspeccion", string ClaseCarga = "", double Linea = .5, string? Fuente = null);
 public sealed record ConfirmarEstacion(Guid PedidoId, bool ContenidoVisible);
 
 [ApiController, Authorize(Roles = "administrador,operario"), Route("api/vision")]
 public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactory clientes, IConfiguration configuracion,
     EstadoOperacion estado, BusEventosOperacion eventos) : ControllerBase
 {
+    [HttpGet("camaras")]
+    public Task<IActionResult> Camaras(CancellationToken ct) => Solicitar(HttpMethod.Get, "camaras", null, ct);
+
     [HttpGet("estado")]
     public Task<IActionResult> Estado(CancellationToken ct) => Solicitar(HttpMethod.Get, "estado", null, ct);
 
@@ -29,7 +39,20 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
     public Task<IActionResult> Fotograma(CancellationToken ct) => Solicitar(HttpMethod.Get, "camara/fotograma", null, ct);
 
     [HttpGet("stream")]
-    public async Task Stream(CancellationToken ct)
+    public Task Stream([FromQuery] string vista = "ambos", CancellationToken ct = default)
+    {
+        var vistaValida = vista is "ambos" or "calor" or "trayectorias" or "crudo" ? vista : "ambos";
+        return TransmitirStreamAsync($"camara/stream?vista={vistaValida}", ct);
+    }
+
+    [HttpGet("personal/stream"), Authorize(Roles = "administrador")]
+    public Task StreamPersonal([FromQuery] string vista = "ambos", CancellationToken ct = default)
+    {
+        var vistaValida = vista is "ambos" or "calor" or "trayectorias" or "crudo" ? vista : "ambos";
+        return TransmitirStreamAsync($"personal/stream?vista={vistaValida}", ct);
+    }
+
+    private async Task TransmitirStreamAsync(string ruta, CancellationToken ct)
     {
         var secreto = configuracion["Vision:Secreto"];
         if (string.IsNullOrWhiteSpace(secreto) || secreto.Length < 32)
@@ -37,7 +60,7 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
             Response.StatusCode = 503;
             return;
         }
-        using var solicitud = new HttpRequestMessage(HttpMethod.Get, "camara/stream");
+        using var solicitud = new HttpRequestMessage(HttpMethod.Get, ruta);
         solicitud.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secreto);
         solicitud.Headers.Add("X-Organizacion-Id", datos.OrganizacionActual.ToString());
         try
@@ -93,7 +116,7 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
         var resultado = await Solicitar(HttpMethod.Post, "camara/iniciar", new
         {
             entrada.PedidoId, operadorId = datos.UsuarioActual, organizacionId = datos.OrganizacionActual,
-            entrada.Roi, entrada.Modo, entrada.ClaseCarga, entrada.Linea
+            entrada.Roi, entrada.Modo, entrada.ClaseCarga, entrada.Linea, fuente = entrada.Fuente
         }, ct);
         if (resultado is ContentResult { StatusCode: >= 200 and < 300 })
         {
@@ -165,6 +188,61 @@ public sealed class ControladorVision(ContextoBaseDatos datos, IHttpClientFactor
         return Ok(new { pedido.Id, pedido.Estado, mensaje = carga ? "Carga registrada." :
             pedido.Estado == EstadoPedido.Verificado ? "Pedido verificado con evidencia." : "Discrepancia guardada; corrija el contenido y repita." });
     }
+
+    [HttpGet("personal/estado"), Authorize(Roles = "administrador")]
+    public Task<IActionResult> EstadoPersonal(CancellationToken ct) => Solicitar(HttpMethod.Get, "personal/estado", null, ct);
+
+    [HttpGet("personal/observacion"), Authorize(Roles = "administrador")]
+    public Task<IActionResult> ObservacionPersonal(CancellationToken ct) => Solicitar(HttpMethod.Get, "personal/observacion", null, ct);
+
+    [HttpPost("personal/iniciar"), Authorize(Roles = "administrador")]
+    public async Task<IActionResult> IniciarPersonal(IniciarPersonalEstacion? entrada, CancellationToken ct)
+    {
+        if (estado.EstaPausado(datos.OrganizacionActual))
+            return Conflict("Operación en pausa (receso). Reanúdela para iniciar el tracking de personal.");
+        var zonas = entrada?.Zonas ?? [];
+        var resultado = await Solicitar(HttpMethod.Post, "personal/iniciar", new
+        {
+            pedidoId = (Guid?)null,
+            operadorId = datos.UsuarioActual,
+            organizacionId = datos.OrganizacionActual,
+            roi = new[] { 0.0, 0.0, 1.0, 1.0 },
+            modo = "personal",
+            claseCarga = "",
+            linea = 0.5,
+            zonas = zonas.Select(z => new { id = z.Id, nombre = z.Nombre, rect = z.Rect }).ToArray(),
+            fuente = entrada?.Fuente
+        }, ct);
+        if (resultado is ContentResult { StatusCode: >= 200 and < 300 })
+        {
+            datos.Auditar("estacion.personal_iniciado", Guid.Empty);
+            await datos.SaveChangesAsync(ct);
+        }
+        return resultado;
+    }
+
+    [HttpPost("personal/detener"), Authorize(Roles = "administrador")]
+    public async Task<IActionResult> DetenerPersonal(CancellationToken ct)
+    {
+        var resultado = await Solicitar(HttpMethod.Post, "personal/detener", new { }, ct);
+        if (resultado is ContentResult { StatusCode: >= 200 and < 300 })
+        {
+            datos.Auditar("estacion.personal_detenido", Guid.Empty);
+            await datos.SaveChangesAsync(ct);
+        }
+        return resultado;
+    }
+
+    [HttpPost("personal/zonas"), Authorize(Roles = "administrador")]
+    public Task<IActionResult> ActualizarZonasPersonal(ActualizarZonasPersonal entrada, CancellationToken ct) =>
+        Solicitar(HttpMethod.Post, "personal/zonas", new
+        {
+            zonas = entrada.Zonas.Select(z => new { id = z.Id, nombre = z.Nombre, rect = z.Rect }).ToArray()
+        }, ct);
+
+    [HttpPost("personal/reiniciar"), Authorize(Roles = "administrador")]
+    public Task<IActionResult> ReiniciarPersonal(CancellationToken ct) =>
+        Solicitar(HttpMethod.Post, "personal/reiniciar", new { }, ct);
 
     [HttpPost("detener")]
     public async Task<IActionResult> Detener(CancellationToken ct)
