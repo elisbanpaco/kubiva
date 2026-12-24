@@ -14,12 +14,16 @@ type Observacion = {
   id: string; pedidoId: string; cantidades: Record<string, number>; estable: boolean;
   ambiguo: boolean; observaciones: number; instanteUtc: string; inferenciaMs: number;
   versionModelo: string; esDemo: boolean; motivoPendiente?: string;
-  detecciones: { clase: string; confianza: number; ambiguo: boolean; caja: number[] }[];
+  detecciones: { id?: number; clase: string; confianza: number; ambiguo: boolean; claseFijada?: boolean; caja: number[] }[];
+  enSeguimiento?: { id: number; clase: string; confianza: number; claseFijada?: boolean; caja: number[] }[];
   neto?: number; bloqueado?: boolean;
 };
 
 const ROI_DEFECTO = [0.15, 0.12, 0.85, 0.88];
 const CLAVE_ROI = "cargoproof.estacion.roi";
+const CLAVE_CAMARA_ESTACION = "kubiva.estacion.camara";
+
+type ListaCamaras = { camaras: { id: string; nombre: string }[]; predeterminada: string };
 
 function leerRoiGuardado(): number[] {
   if (typeof window === "undefined") return ROI_DEFECTO;
@@ -37,6 +41,7 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
   const cliente = useQueryClient();
   const esAdmin = usuario.roles.includes("administrador");
   const [pedidoId, elegir] = useState("");
+  const [camaraId, setCamaraId] = useState("");
   const [roi, cambiarRoi] = useState<number[]>(ROI_DEFECTO);
   const [calibrando, activarCalibracion] = useState(false);
   const [arrastre, fijarArrastre] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -46,7 +51,25 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
   const ultimoAutoConfirmado = useRef<string | null>(null);
   const marcoRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => { cambiarRoi(leerRoiGuardado()); }, []);
+  useEffect(() => {
+    cambiarRoi(leerRoiGuardado());
+    try {
+      const c = window.localStorage.getItem(CLAVE_CAMARA_ESTACION);
+      if (c) setCamaraId(c);
+    } catch { /* Ignorar */ }
+  }, []);
+
+  const camaras = useQuery({
+    queryKey: ["vision-camaras"],
+    queryFn: () => api<ListaCamaras>("/vision/camaras"),
+    staleTime: 30_000,
+  });
+
+  useEffect(() => {
+    if (!camaraId && camaras.data?.predeterminada) {
+      setCamaraId(camaras.data.predeterminada);
+    }
+  }, [camaraId, camaras.data]);
 
   const guardarRoiLocal = (nuevo: number[]) => {
     const limpio = nuevo.map(v => Math.round(Math.max(0, Math.min(1, v)) * 100) / 100);
@@ -74,9 +97,9 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
       if (op.tipo === "recalibrar") {
         const idActivo = estado.data?.contexto?.pedidoId ?? pedidoId;
         await api("/vision/detener", json("POST", {}));
-        return api("/vision/iniciar", json("POST", { pedidoId: idActivo, roi: op.nuevoRoi ?? roi, modo: "inspeccion" }));
+        return api("/vision/iniciar", json("POST", { pedidoId: idActivo, roi: op.nuevoRoi ?? roi, modo: "inspeccion", fuente: camaraId || undefined }));
       }
-      return api("/vision/iniciar", json("POST", { pedidoId, roi: op.nuevoRoi ?? roi, modo: "inspeccion" }));
+      return api("/vision/iniciar", json("POST", { pedidoId, roi: op.nuevoRoi ?? roi, modo: "inspeccion", fuente: camaraId || undefined }));
     },
     onMutate: () => { confirmarVisible(false); confirmar.reset(); ultimoAutoConfirmado.current = null; },
     onSuccess: () => { cliente.removeQueries({ queryKey: ["observacion"] }); void cliente.invalidateQueries({ queryKey: ["estacion"] }); },
@@ -137,6 +160,22 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
             {disponibles.map(p => <option key={p.id} value={p.id}>{p.referencia} — {p.destinatario}</option>)}
           </select>
         </label>
+        {(camaras.data?.camaras.length ?? 0) > 1 && (
+          <label>Cámara
+            <select
+              value={camaraId}
+              disabled={estado.data?.camara.activa}
+              onChange={e => {
+                setCamaraId(e.target.value);
+                try { window.localStorage.setItem(CLAVE_CAMARA_ESTACION, e.target.value); } catch { /* Ignorar */ }
+              }}
+            >
+              {camaras.data!.camaras.map(c => (
+                <option key={c.id} value={c.id}>{c.nombre}</option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="acciones">
           {!estado.data?.camara.activa ? (
             <button className="primario" disabled={!pedidoId || !estado.data || accion.isPending} onClick={() => accion.mutate({ tipo: "iniciar" })}>
@@ -237,15 +276,27 @@ export function PanelEstacion({ pedidos, usuario }: { pedidos: Pedido[]; usuario
               onLoad={() => imagenFallo(false)}
               style={{ width: "100%", maxHeight: "60vh", objectFit: "contain", display: "block", userSelect: "none" }}
             />
+            {reciente && dato.enSeguimiento?.map((d) => (
+              <div key={`seg-${d.id}`} style={{
+                position: "absolute", pointerEvents: "none",
+                left: `${d.caja[0] * 100}%`, top: `${d.caja[1] * 100}%`,
+                width: `${(d.caja[2] - d.caja[0]) * 100}%`, height: `${(d.caja[3] - d.caja[1]) * 100}%`,
+                border: `2px dashed ${d.claseFijada ? "#38bdf8" : "#94a3b8"}`, borderRadius: 4,
+              }}>
+                <span style={{ background: d.claseFijada ? "#0369a1" : "#334155", color: "#fff", fontSize: 11, padding: "2px 6px", borderRadius: 4 }}>
+                  #{d.id} {d.clase}{d.claseFijada ? " ✓" : ""} · {Math.round(d.confianza * 100)}%
+                </span>
+              </div>
+            ))}
             {reciente && dato.detecciones.map((d, i) => (
-              <div key={i} style={{
+              <div key={d.id ?? i} style={{
                 position: "absolute", pointerEvents: "none",
                 left: `${d.caja[0] * 100}%`, top: `${d.caja[1] * 100}%`,
                 width: `${(d.caja[2] - d.caja[0]) * 100}%`, height: `${(d.caja[3] - d.caja[1]) * 100}%`,
                 border: `2px solid ${d.ambiguo ? "#f59e0b" : "#34d399"}`, borderRadius: 4,
               }}>
                 <span style={{ background: "#0f3329", color: "#fff", fontSize: 11, padding: "2px 6px", borderRadius: 4 }}>
-                  {d.clase} · {Math.round(d.confianza * 100)}%
+                  {d.id ? `#${d.id} ` : ""}{d.clase}{d.claseFijada ? " ✓" : ""} · {Math.round(d.confianza * 100)}%
                 </span>
               </div>
             ))}
