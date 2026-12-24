@@ -5,6 +5,7 @@ import { ExternalLink, Ruler } from "lucide-react";
 import { api, json } from "@/servicios/api";
 import { estados, type Pedido, type Usuario } from "@/tipos/operaciones";
 import { PanelActividadTrabajador } from "./mapa-calor-actividad";
+import { MonitorPersonalCamara } from "./monitor-personal-camara";
 
 type Operacion = {
   id: string;
@@ -97,12 +98,15 @@ export function PanelLogistica({
       </div>
 
       {gestionar && (
-        <PanelActividadTrabajador
-          usuario={usuario}
-          pedidos={pedidos}
-          pausado={pausado}
-          titulo="Tracking y mapa de calor del trabajador (en vivo)"
-        />
+        <>
+          <MonitorPersonalCamara pausado={pausado} />
+          <PanelActividadTrabajador
+            usuario={usuario}
+            pedidos={pedidos}
+            pausado={pausado}
+            titulo="Tracking GPS del trabajador (app móvil)"
+          />
+        </>
       )}
 
       <section className="tarjeta">
